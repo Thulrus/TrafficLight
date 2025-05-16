@@ -9,14 +9,14 @@ class Car:
     def __init__(self, direction, lane, world_box, intersection_box, arrived_box):
         self.direction = direction  # 'N', 'S', 'E', 'W'
         self.lane = lane  # 'left' or 'straight'
-        self.state = "approaching"  # 'approaching', 'waiting', 'moving', 'exiting'
+        self.state = "approaching"  # 'approaching', 'waiting', 'exiting'
         self.speed = 4  # pixels per frame
         self.has_stopped = False
         self.reached_intersection = False
         self.turning = True if lane == 'left' else False
         self.turn_progress = 0  # from 0 to N
         self.angle = 0
-        self.time_waiting = 0
+        self.time_waiting = 10
         self.world_box = world_box
         self.intersection_box = intersection_box
         self.arrived_box = arrived_box
@@ -76,14 +76,14 @@ class Car:
 
         # If approaching or moving, and it hasn't stopped yet
         # stop it.
-        if self.state in ['approaching', 'moving']:
+        if self.state in ['approaching']:
             if should_stop:
                 self.state = 'waiting'
         elif self.state == 'waiting':
             if green_light:
-                self.state = 'moving'
+                self.state = 'approaching'
 
-        if self.state in ['approaching', 'moving', 'exiting']:
+        if self.state in ['approaching', 'exiting']:
             if self.turning and self.reached_intersection:
                 self.move_along_turn()
             else:

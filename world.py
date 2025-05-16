@@ -1,5 +1,5 @@
 import pygame
-from const import DARK_GRAY, GRAY, WHITE, WIDTH, HEIGHT, ROAD_WIDTH, LIGHT_RADIUS, INTERSECTION_SIZE
+from const import DARK_GRAY, GRAY, WIDTH, HEIGHT, ROAD_WIDTH, LIGHT_RADIUS, INTERSECTION_SIZE, LINE_COLOR
 
 
 INTERSECTION_BOX = pygame.Rect(WIDTH // 2 - (INTERSECTION_SIZE // 2) + 20,
@@ -20,13 +20,13 @@ def draw_roads(screen):
     pygame.draw.rect(screen, GRAY,
                      (0, center_y - ROAD_WIDTH // 2, WIDTH, ROAD_WIDTH))
     line_width = 3
-    # Draw white lines on the road
-    pygame.draw.rect(screen, WHITE,
+    # Draw lines on the road
+    pygame.draw.rect(screen, LINE_COLOR,
                      (center_x - line_width // 2, 0, line_width, HEIGHT))
-    pygame.draw.rect(screen, WHITE,
+    pygame.draw.rect(screen, LINE_COLOR,
                      (0, center_y - line_width // 2, WIDTH, line_width))
 
-    pygame.draw.rect(screen, WHITE,
+    pygame.draw.rect(screen, LINE_COLOR,
                      (center_x - ROAD_WIDTH // 2, center_y - ROAD_WIDTH // 2,
                       ROAD_WIDTH, ROAD_WIDTH))
     pygame.draw.rect(

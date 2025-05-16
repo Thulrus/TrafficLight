@@ -5,8 +5,10 @@ GREEN = (0, 255, 0)
 YELLOW = (255, 255, 0)
 RED = (255, 0, 0)
 WHITE = (255, 255, 255)
-BLUE = (100, 100, 255)
 DARK_GREEN = (0, 100, 0)
+
+LINE_COLOR = (150, 255, 150)
+CAR_COLOR = (100, 150, 100)
 DARK_GRAY = (30, 30, 30)
 
 # Intersection and world dimensions

@@ -4,8 +4,8 @@ import random
 import math
 from car import Car
 from world import WIDTH, HEIGHT, draw_roads, draw_traffic_lights, WORLD_BOX, INTERSECTION_BOX, ARRIVED_BOX
-from phases import PhaseManager, Phase
-from const import BLACK, WHITE, GRAY, GREEN, RED, BLUE
+from phases import PhaseManager, Phase, phases
+from const import BLACK, WHITE, GRAY, GREEN, RED, CAR_COLOR
 
 SPAWN_INTERVAL = 60  # Roughly every 2 seconds at 30 FPS
 ALL_RED_DURATION = 40  # frames of all red; adjust as needed
@@ -15,8 +15,6 @@ LEFT_TURN_DURATION = 90  # 3 seconds for left turns
 
 PRINT_LABELS = False
 
-light_timer = 0
-phase = 0  # 0 = NS straight, 1 = NS left, 2 = EW straight, 3 = EW left
 average_wait_time = 0
 total_cars = 0
 total_wait_time = 0
@@ -29,6 +27,8 @@ clock = pygame.time.Clock()
 label_font = pygame.freetype.SysFont('FreeMono', 15)
 stats_font = pygame.freetype.SysFont('Ubuntu Sans', 30)
 
+phase_manager = PhaseManager(phases)
+
 # Traffic Light State
 traffic_lights = {
     "N_straight": RED,
@@ -40,14 +40,6 @@ traffic_lights = {
     "W_straight": RED,
     "W_left": RED,
 }
-
-phases = [
-    Phase("North_Straight_Left", [('N', 'straight'), ('N', 'left')], duration=7.0),
-    Phase("South_Straight_Left", [('S', 'straight'), ('S', 'left')], duration=7.0),
-    Phase("East_Straight", [('E', 'straight')], duration=5.0),
-    Phase("West_Left", [('W', 'left')], duration=4.0),
-]
-
 
 spawn_settings = {
     "N_straight": {
@@ -135,7 +127,7 @@ def draw_cars():
     """Draw the cars in their respective queues."""
     for queue in car_queues.values():
         for car in queue:
-            draw_rectangle(BLUE, car.rect, car.angle)
+            draw_rectangle(CAR_COLOR, car.rect, car.angle)
             draw_label(f"{car.direction}_{car.lane}", (car.rect.x, car.rect.y))
             draw_label(f"{car.rect.x}, {car.rect.y}",
                        (car.rect.x, car.rect.y + 15))
@@ -182,6 +174,10 @@ def update_queues():
             queue.remove(car)
 
 
+light_timer = 0
+phase = 0  # 0 = NS straight, 1 = NS left, 2 = EW straight, 3 = EW left
+
+
 def update_lights():
     """Update the traffic light states based on the current phase and timer."""
     global light_timer, phase
@@ -219,6 +215,15 @@ def update_lights():
     # phases 1, 3, 5, 7 are all-red — do nothing
 
 
+def apply_phase(phase):
+    # Reset all to RED
+    for key in traffic_lights:
+        traffic_lights[key] = RED
+
+    for light in phase.active_lights:
+        traffic_lights[light] = GREEN
+
+
 def main_loop():
     """Main loop for the simulation."""
     while True:
@@ -227,7 +232,8 @@ def main_loop():
                 pygame.quit()
                 sys.exit()
 
-        update_lights()
+        # update_lights()
+        apply_phase(phase_manager.update(1 / 30, car_queues))
         spawn_cars()
         update_queues()
         draw_roads(screen=screen)
