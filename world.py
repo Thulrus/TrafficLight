@@ -1,5 +1,5 @@
 import pygame
-from const import DARK_GRAY, GRAY, WIDTH, HEIGHT, ROAD_WIDTH, LIGHT_RADIUS, INTERSECTION_SIZE, LINE_COLOR
+from const import DARK_GRAY, GRAY, WIDTH, HEIGHT, SIM_WIDTH, ROAD_WIDTH, LIGHT_RADIUS, INTERSECTION_SIZE, LINE_COLOR
 
 
 INTERSECTION_BOX = pygame.Rect(WIDTH // 2 - (INTERSECTION_SIZE // 2) + 20,
@@ -10,11 +10,14 @@ ARRIVED_BOX = pygame.Rect(WIDTH // 2 - (INTERSECTION_SIZE // 2) + 40,
                           INTERSECTION_SIZE - 40, INTERSECTION_SIZE - 40)
 WORLD_BOX = pygame.Rect(0, 0, WIDTH, HEIGHT)
 
-def draw_roads(screen):
+def draw_roads(screen, center_x=None, center_y=None):
     """Draw the roads and intersection."""
-    screen.fill(DARK_GRAY)
-    center_x = WIDTH // 2
-    center_y = HEIGHT // 2
+    # Fill only the simulation viewport so the control panel area is untouched.
+    pygame.draw.rect(screen, DARK_GRAY, (0, 0, SIM_WIDTH, HEIGHT))
+    if center_x is None:
+        center_x = WIDTH // 2
+    if center_y is None:
+        center_y = HEIGHT // 2
     pygame.draw.rect(screen, GRAY,
                      (center_x - ROAD_WIDTH // 2, 0, ROAD_WIDTH, HEIGHT))
     pygame.draw.rect(screen, GRAY,
@@ -35,24 +38,31 @@ def draw_roads(screen):
          line_width, ROAD_WIDTH - line_width * 2, ROAD_WIDTH - line_width * 2))
 
 
-def draw_traffic_lights(screen, traffic_lights):
+def draw_traffic_lights(screen, traffic_lights, center_x=None, center_y=None, camera=None):
     """Draw the traffic lights at their respective positions."""
     offset = 80
-    center_x = WIDTH // 2
-    center_y = HEIGHT // 2
-    pygame.draw.circle(screen, traffic_lights["N_straight"],
-                       (center_x - 70, center_y - offset), LIGHT_RADIUS)
-    pygame.draw.circle(screen, traffic_lights["N_left"],
-                       (center_x - 30, center_y - offset), LIGHT_RADIUS)
-    pygame.draw.circle(screen, traffic_lights["S_straight"],
-                       (center_x + 70, center_y + offset), LIGHT_RADIUS)
-    pygame.draw.circle(screen, traffic_lights["S_left"],
-                       (center_x + 30, center_y + offset), LIGHT_RADIUS)
-    pygame.draw.circle(screen, traffic_lights["E_straight"],
-                       (center_x + offset, center_y - 70), LIGHT_RADIUS)
-    pygame.draw.circle(screen, traffic_lights["E_left"],
-                       (center_x + offset, center_y - 30), LIGHT_RADIUS)
-    pygame.draw.circle(screen, traffic_lights["W_straight"],
-                       (center_x - offset, center_y + 70), LIGHT_RADIUS)
-    pygame.draw.circle(screen, traffic_lights["W_left"],
-                       (center_x - offset, center_y + 30), LIGHT_RADIUS)
+    if center_x is None:
+        center_x = WIDTH // 2
+    if center_y is None:
+        center_y = HEIGHT // 2
+
+    # Build light positions in world space, then optionally transform.
+    light_positions = {
+        "N_straight": (center_x - 70, center_y - offset),
+        "N_left":     (center_x - 30, center_y - offset),
+        "S_straight": (center_x + 70, center_y + offset),
+        "S_left":     (center_x + 30, center_y + offset),
+        "E_straight": (center_x + offset, center_y - 70),
+        "E_left":     (center_x + offset, center_y - 30),
+        "W_straight": (center_x - offset, center_y + 70),
+        "W_left":     (center_x - offset, center_y + 30),
+    }
+
+    radius = max(1, int(camera.scale(LIGHT_RADIUS))) if camera else LIGHT_RADIUS
+
+    for key, (wx, wy) in light_positions.items():
+        if camera:
+            sx, sy = camera.world_to_screen(wx, wy)
+        else:
+            sx, sy = wx, wy
+        pygame.draw.circle(screen, traffic_lights[key], (sx, sy), radius)

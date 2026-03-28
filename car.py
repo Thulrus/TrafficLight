@@ -6,7 +6,8 @@ CAR_HEIGHT = 40
 class Car:
     """Class representing a car in the simulation."""
 
-    def __init__(self, direction, lane, world_box, intersection_box, arrived_box):
+    def __init__(self, direction, lane, center_x, center_y, world_rect,
+                 intersection_box, arrived_box):
         self.direction = direction  # 'N', 'S', 'E', 'W'
         self.lane = lane  # 'left' or 'straight'
         self.state = "approaching"  # 'approaching', 'waiting', 'exiting'
@@ -17,53 +18,60 @@ class Car:
         self.turn_progress = 0  # from 0 to N
         self.angle = 0
         self.time_waiting = 10
-        self.world_box = world_box
+        self.center_x = center_x
+        self.center_y = center_y
+        self.world_rect = world_rect
         self.intersection_box = intersection_box
         self.arrived_box = arrived_box
         self.rect = self.calculate_initial_position()
 
     def calculate_initial_position(self):
         """Calculate the initial position of the car based on its direction and lane."""
-        center_x = self.world_box.width // 2
-        center_y = self.world_box.height // 2
+        center_x = self.center_x
+        center_y = self.center_y
         if self.direction == 'N':
             x = center_x - 70 if self.lane == 'straight' else center_x - 30
-            y = -CAR_HEIGHT
+            y = self.world_rect.top - CAR_HEIGHT   # just above territory top
             return pygame.Rect(x, y, CAR_WIDTH, CAR_HEIGHT)
         elif self.direction == 'S':
             x = center_x + 70 if self.lane == 'straight' else center_x + 30
-            y = self.world_box.height
+            y = self.world_rect.bottom             # just below territory bottom
             return pygame.Rect(x, y, CAR_WIDTH, CAR_HEIGHT)
         elif self.direction == 'E':
-            x = self.world_box.width
+            x = self.world_rect.right              # just right of territory
             y = center_y - 70 if self.lane == 'straight' else center_y - 30
             return pygame.Rect(x, y, CAR_HEIGHT, CAR_WIDTH)
         elif self.direction == 'W':
-            x = -CAR_HEIGHT
+            x = self.world_rect.left - CAR_HEIGHT  # just left of territory
             y = center_y + 70 if self.lane == 'straight' else center_y + 30
             return pygame.Rect(x, y, CAR_HEIGHT, CAR_WIDTH)
 
     def update_position(self, green_light, car_in_front):
         """Update the car's position based on its state and the traffic light."""
-        buffer = 10  # Min spacing
-        should_stop = False
+        buffer = 10  # Min pixel gap to maintain behind the car in front
 
         # Check if the car has exited the world
-        if not self.rect.colliderect(
-                self.world_box) and self.reached_intersection:
-            return True  # Remove the car
+        if not self.rect.colliderect(self.world_rect) and self.reached_intersection:
+            return True
 
-        # Check if the car has reached the intersection
+        # Check if the car has entered the core intersection box — once here
+        # the car is committed and must clear regardless of light colour.
         if self.rect.colliderect(self.arrived_box):
             self.reached_intersection = True
             self.state = 'exiting'
 
-        # Stop if the car is in the intersection and the light is red
-        if self.rect.colliderect(self.intersection_box):
-            if not green_light:
-                should_stop = True
+        # --- Decide whether to stop ---
 
-        # Check distance to car in front
+        should_stop = False
+
+        # Red light: only hold at the stop line if not yet committed to the cross.
+        if (not self.reached_intersection
+                and self.rect.colliderect(self.intersection_box)
+                and not green_light):
+            should_stop = True
+
+        # Following distance: enforced in every state so exiting cars also
+        # yield when congestion backs up behind the intersection.
         if car_in_front:
             if self.direction == 'N' and self.rect.bottom + buffer >= car_in_front.rect.top:
                 should_stop = True
@@ -74,16 +82,15 @@ class Car:
             elif self.direction == 'W' and self.rect.right + buffer >= car_in_front.rect.left:
                 should_stop = True
 
-        # If approaching or moving, and it hasn't stopped yet
-        # stop it.
-        if self.state in ['approaching']:
-            if should_stop:
-                self.state = 'waiting'
-        elif self.state == 'waiting':
-            if green_light:
-                self.state = 'approaching'
+        # --- State transitions ---
+        if self.state == 'approaching' and should_stop:
+            self.state = 'waiting'
+        elif self.state == 'waiting' and not should_stop and green_light:
+            # Only resume when the path is both green AND clear ahead.
+            self.state = 'approaching'
 
-        if self.state in ['approaching', 'exiting']:
+        # --- Movement — gated by should_stop so exiting cars also pause ---
+        if not should_stop and self.state in ('approaching', 'exiting'):
             if self.turning and self.reached_intersection:
                 self.move_along_turn()
             else:

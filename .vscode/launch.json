@@ -5,10 +5,19 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Python Debugger: Current File",
+            "name": "Run simulation (venv)",
             "type": "debugpy",
             "request": "launch",
+            "python": "${workspaceFolder}/.venv/bin/python3",
             "program": "${workspaceFolder}/simulation.py",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "Debug current file (venv)",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "${workspaceFolder}/.venv/bin/python3",
+            "program": "${file}",
             "console": "integratedTerminal"
         }
     ]

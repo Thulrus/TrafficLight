@@ -18,9 +18,20 @@ class PhaseManager:
         self.current_phase = None
         self.last_phase = None
         self.time_in_phase = 0.0
+        self.scheme = 'adaptive'   # 'adaptive', 'fixed_time', or 'green_wave'
+        self._fixed_index = -1     # cycles through self.phases in fixed mode
+        self._cumulative_time = 0.0  # total elapsed time; used by green_wave
+        self.phase_offset_s = 0.0    # set by World for green_wave offset per intersection
 
     def update(self, dt, traffic_queues):
         self.time_in_phase += dt
+        self._cumulative_time += dt
+
+        # Green wave overrides the phase every frame from a shared clock + offset.
+        if self.scheme == 'green_wave':
+            self.current_phase = self._choose_green_wave()
+            self.time_in_phase = 0.0
+            return self.current_phase
 
         if self.current_phase is None or self.time_in_phase >= self.current_phase.duration:
             self.current_phase = self.choose_next_phase(traffic_queues)
@@ -29,6 +40,36 @@ class PhaseManager:
         return self.current_phase
 
     def choose_next_phase(self, traffic_queues):
+        if self.scheme == 'fixed_time':
+            return self._choose_fixed()
+        return self._choose_adaptive(traffic_queues)
+
+    def _choose_fixed(self):
+        """Cycle through phases in definition order."""
+        self._fixed_index = (self._fixed_index + 1) % len(self.phases)
+        return self.phases[self._fixed_index]
+
+    def _choose_green_wave(self):
+        """Select the active phase based on a global clock + per-intersection offset.
+
+        All intersections in a row share the same phase cycle length; each column
+        shifts by phase_offset_s so cars clearing one intersection hit green at the next.
+        All-Red phases are included in the cycle to provide a realistic clearance gap.
+        """
+        if not self.phases:
+            return None
+        total = sum(p.duration for p in self.phases)
+        if total <= 0:
+            return self.phases[0]
+        t = (self._cumulative_time + self.phase_offset_s) % total
+        elapsed = 0.0
+        for phase in self.phases:
+            elapsed += phase.duration
+            if t < elapsed:
+                return phase
+        return self.phases[-1]
+
+    def _choose_adaptive(self, traffic_queues):
         # Basic logic: choose the phase with most cars waiting
         total_waits = []
         waiting_cars = []

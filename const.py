@@ -12,7 +12,10 @@ CAR_COLOR = (100, 150, 100)
 DARK_GRAY = (30, 30, 30)
 
 # Intersection and world dimensions
-WIDTH, HEIGHT = 800, 800
+WIDTH, HEIGHT = 800, 920
+SIM_WIDTH = 800          # pixel width of the simulation viewport
+PANEL_WIDTH = 320        # pixel width of the right-hand control panel
+WINDOW_WIDTH = SIM_WIDTH + PANEL_WIDTH   # total window width
 ROAD_WIDTH = 200
 LANE_WIDTH = ROAD_WIDTH // 2
 LIGHT_RADIUS = 8

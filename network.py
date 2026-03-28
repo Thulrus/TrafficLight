@@ -1,0 +1,202 @@
+"""network.py — Core lane-graph data structures for the v2 simulation.
+
+A road network is a directed graph of LaneSegments.  Each car's position is
+(current_segment, dist_along_segment), making blocking detection purely
+spatial and independent of any N/S/E/W assumptions.
+"""
+
+from __future__ import annotations
+import math
+
+
+class LaneSegment:
+    """A directed path defined by an ordered polyline of (x, y) waypoints.
+
+    Attributes
+    ----------
+    seg_id          Unique identifier.
+    waypoints       Ordered list of (x, y) world-space points.
+    length_px       Total arc length (computed from waypoints).
+    stop_line_dist  Distance along the segment at which cars must halt for a
+                    red signal.  None means no stop line (free-flow segment).
+    successors      LaneSegments a car may continue onto at the end.
+    signal_group    SignalGroup governing this stop line; None if no signal.
+    conflict_zones  ConflictZones whose area overlaps this segment.
+    """
+
+    def __init__(self, seg_id: str, waypoints: list[tuple[float, float]],
+                 stop_line_dist: float | None = None):
+        self.seg_id = seg_id
+        self.waypoints = waypoints
+        self.stop_line_dist = stop_line_dist
+        self.successors: list[LaneSegment] = []
+        self.signal_group: SignalGroup | None = None
+        self.conflict_zones: list[ConflictZone] = []
+        # Zones this segment occupies for OTHER cars' benefit (priority
+        # vehicles register here without being blocked by the zone).
+        self.occupancy_zones: list[ConflictZone] = []
+
+        # Pre-compute cumulative distances for efficient pos_at / direction_at.
+        self._cum: list[float] = [0.0]
+        for i in range(len(waypoints) - 1):
+            dx = waypoints[i + 1][0] - waypoints[i][0]
+            dy = waypoints[i + 1][1] - waypoints[i][1]
+            self._cum.append(self._cum[-1] + math.sqrt(dx * dx + dy * dy))
+        self.length_px: float = self._cum[-1]
+
+    # ------------------------------------------------------------------
+    # Geometry
+    # ------------------------------------------------------------------
+
+    def pos_at(self, dist: float) -> tuple[float, float]:
+        """Interpolate world (x, y) at *dist* pixels along this segment."""
+        dist = max(0.0, min(dist, self.length_px))
+        for i in range(len(self._cum) - 1):
+            if dist <= self._cum[i + 1] or i == len(self._cum) - 2:
+                seg_len = self._cum[i + 1] - self._cum[i]
+                t = (dist - self._cum[i]) / seg_len if seg_len > 0 else 0.0
+                ax, ay = self.waypoints[i]
+                bx, by = self.waypoints[i + 1]
+                return (ax + t * (bx - ax), ay + t * (by - ay))
+        return self.waypoints[-1]
+
+    def direction_at(self, dist: float) -> tuple[float, float]:
+        """Unit direction vector at *dist* pixels along this segment."""
+        dist = max(0.0, min(dist, self.length_px))
+        for i in range(len(self._cum) - 1):
+            if dist <= self._cum[i + 1] or i == len(self._cum) - 2:
+                ax, ay = self.waypoints[i]
+                bx, by = self.waypoints[i + 1]
+                dx, dy = bx - ax, by - ay
+                length = math.sqrt(dx * dx + dy * dy)
+                if length == 0:
+                    return (1.0, 0.0)
+                return (dx / length, dy / length)
+        return (1.0, 0.0)
+
+    def __repr__(self) -> str:
+        return f'LaneSegment({self.seg_id!r}, len={self.length_px:.0f}px)'
+
+
+class SignalGroup:
+    """Controls the state of one or more stop lines simultaneously.
+
+    state is one of 'RED', 'YELLOW', 'GREEN'.
+    """
+
+    def __init__(self, group_id: str):
+        self.group_id = group_id
+        self.segments: list[LaneSegment] = []
+        self.state: str = 'RED'
+
+    def set_state(self, state: str) -> None:
+        self.state = state
+        for seg in self.segments:
+            if seg.signal_group is self:
+                pass  # state is read directly from this object
+
+    def attach(self, seg: LaneSegment) -> None:
+        """Link this signal group to a segment's stop line."""
+        seg.signal_group = self
+        if seg not in self.segments:
+            self.segments.append(seg)
+
+    def __repr__(self) -> str:
+        return f'SignalGroup({self.group_id!r}, {self.state})'
+
+
+class ConflictZone:
+    """A circular region where two or more lane paths cross.
+
+    A car may only enter if no *other* car currently occupies the zone.
+    Occupants are cleared at the start of each tick and re-registered as
+    cars are updated.
+    """
+
+    def __init__(self, zone_id: str, center: tuple[float, float],
+                 radius: float = 18.0):
+        self.zone_id = zone_id
+        self.center = center
+        self.radius = radius
+        self.occupants: list = []
+
+    def clear(self) -> None:
+        self.occupants.clear()
+
+    def contains(self, pos: tuple[float, float]) -> bool:
+        dx = pos[0] - self.center[0]
+        dy = pos[1] - self.center[1]
+        return dx * dx + dy * dy <= self.radius * self.radius
+
+    def is_blocked_for(self, car) -> bool:
+        """True if another car already occupies this zone."""
+        return any(c is not car for c in self.occupants)
+
+    def __repr__(self) -> str:
+        return f'ConflictZone({self.zone_id!r}, center={self.center})'
+
+
+class Network:
+    """Top-level container for all network elements and live cars.
+
+    Keeping all cars in a single flat list (not per-queue or per-intersection)
+    is the key design choice that allows any car to see any other car for
+    blocking detection.
+    """
+
+    def __init__(self):
+        self.segments: dict[str, LaneSegment] = {}
+        self.signal_groups: dict[str, SignalGroup] = {}
+        self.conflict_zones: dict[str, ConflictZone] = {}
+        self.intersections: dict[str, object] = {}   # populated in Stage 2+
+        self.spawners: list = []
+        self.cars: list = []
+
+        # Aggregate statistics
+        self.total_exited: int = 0
+        self.total_wait_time: float = 0.0
+
+    def add_segment(self, seg: LaneSegment) -> LaneSegment:
+        self.segments[seg.seg_id] = seg
+        return seg
+
+    def add_signal_group(self, sg: SignalGroup) -> SignalGroup:
+        self.signal_groups[sg.group_id] = sg
+        return sg
+
+    def add_conflict_zone(self, cz: ConflictZone) -> ConflictZone:
+        self.conflict_zones[cz.zone_id] = cz
+        return cz
+
+    @property
+    def average_wait_time(self) -> float:
+        if self.total_exited == 0:
+            return 0.0
+        return self.total_wait_time / self.total_exited
+
+    def update(self, dt: float) -> None:
+        """Tick all spawners and cars.  Remove exited cars and record stats."""
+        # Clear conflict zone occupants before re-registering this tick.
+        for cz in self.conflict_zones.values():
+            cz.clear()
+
+        # Tick intersection phase managers (Stage 2+).
+        for inter in self.intersections.values():
+            if hasattr(inter, 'update'):
+                inter.update(dt)
+
+        # Spawn
+        for sp in self.spawners:
+            new_cars = sp.try_spawn(dt, self.cars)
+            self.cars.extend(new_cars)
+
+        # Update cars
+        exited = []
+        for car in self.cars:
+            if car.update(dt, self.cars):
+                exited.append(car)
+
+        for car in exited:
+            self.cars.remove(car)
+            self.total_exited += 1
+            self.total_wait_time += car.wait_time
