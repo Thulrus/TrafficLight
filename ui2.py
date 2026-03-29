@@ -125,7 +125,7 @@ class Spinner:
         pygame.draw.rect(surf, _BORDER, self._rect, 1, border_radius=3)
         lbl = f'{self.label}: {self.value}'
         surf.blit(font.render(lbl, True, col), (self._rect.x + 4, self._rect.y + 2))
-        for btn, ch in ((self._btn_m, '−'), (self._btn_p, '+')):
+        for btn, ch in ((self._btn_m, '-'), (self._btn_p, '+')):
             pygame.draw.rect(surf, _BG2, btn, border_radius=2)
             pygame.draw.rect(surf, _BORDER, btn, 1, border_radius=2)
             t = font.render(ch, True, _ACCENT)
@@ -333,13 +333,13 @@ class GlobalControls:
         col = (180, 80, 80) if self._needs_rebuild else _BG3
         pygame.draw.rect(surf, col, self._rebuild_btn, border_radius=3)
         pygame.draw.rect(surf, _BORDER, self._rebuild_btn, 1, border_radius=3)
-        lbl = 'Rebuild grid  ⟳' if self._needs_rebuild else 'Rebuild grid'
+        lbl = '[!] Rebuild grid' if self._needs_rebuild else 'Rebuild grid'
         surf.blit(font.render(lbl, True, _TEXT), (self._rebuild_btn.x + 6,
                                                    self._rebuild_btn.y + 5))
         # Fit-view button
         pygame.draw.rect(surf, _BG3, self._fit_btn, border_radius=3)
         pygame.draw.rect(surf, _BORDER, self._fit_btn, 1, border_radius=3)
-        surf.blit(font.render('Fit view  ⊞', True, _TEXT),
+        surf.blit(font.render('Fit view', True, _TEXT),
                   (self._fit_btn.x + 6, self._fit_btn.y + 5))
 
     def handle_event(self, event: pygame.event.Event) -> list[Change]:
@@ -415,6 +415,7 @@ class IntersectionPanel:
         self._xw_w   = Slider('Exit ←W wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
         self._ns_q_bar = ProgressBar(color=_SIG['RED'])
         self._ew_q_bar = ProgressBar(color=_SIG['YELLOW'])
+        self._live_y = 0  # y of live-status area (set in layout)
         self._y = 0   # top of this section (set in layout)
         self._x = 0
         self._w = 0
@@ -444,8 +445,10 @@ class IntersectionPanel:
         for wgt in [self._scheme, self._ns_g, self._ew_g, self._min_g, self._gap,
                     self._xw_n, self._xw_s, self._xw_e, self._xw_w]:
             dh = wgt.layout(x + pad, y, w - pad * 2); y += dh; total += dh
-        # Phase bar background
-        total += 4
+        # Live status section: separator gap + 2 text lines + 2 queue bars
+        y += 8; total += 8
+        self._live_y = y
+        y += 36; total += 36        # 2 x 18 px text lines
         dh = self._ns_q_bar.layout(x + pad, y, w - pad * 2); y += dh; total += dh
         dh = self._ew_q_bar.layout(x + pad, y, w - pad * 2); y += dh; total += dh
         return total + 4
@@ -466,13 +469,10 @@ class IntersectionPanel:
         for wgt in [self._xw_n, self._xw_s, self._xw_e, self._xw_w]:
             wgt.draw(surf, font)
 
-        # Live readout
+        # Live status (drawn in the area reserved by layout)
         x, pad = self._x, 6
-        ns, ew = self._inter.ns_signal.state, self._inter.ew_signal.state
-        cap = max(1, sum(1 for c in (network.cars if network else [])
-                         if not c.route.finished and
-                            c.route.current.signal_group in
-                            (self._inter.ns_signal, self._inter.ew_signal)) + 1)
+        ns  = self._inter.ns_signal.state
+        ew  = self._inter.ew_signal.state
         ns_q = sum(1 for c in (network.cars if network else [])
                    if not c.route.finished and
                       c.route.current.signal_group is self._inter.ns_signal)
@@ -480,19 +480,26 @@ class IntersectionPanel:
                    if not c.route.finished and
                       c.route.current.signal_group is self._inter.ew_signal)
 
+        # Separator line
+        pygame.draw.line(surf, _BORDER,
+                         (x + pad, self._live_y - 4),
+                         (x + self._w - pad, self._live_y - 4))
+        # Line 1: signal states and queue depths
+        surf.blit(font.render(
+            f'NS: {ns}  (q={ns_q})     EW: {ew}  (q={ew_q})',
+            True, _TEXT), (x + pad, self._live_y))
+        # Line 2: phase timer and intersection identity
+        surf.blit(font.render(
+            f'Timer: {pm.time_remaining:.1f}s     {self._inter.inter_id}   [{pm.scheme}]',
+            True, _TEXT_DIM), (x + pad, self._live_y + 18))
+
+        # Queue depth bars
         self._ns_q_bar.color = _SIG[ns]
         self._ew_q_bar.color = _SIG[ew]
         self._ns_q_bar.value = min(1.0, ns_q / 10)
         self._ew_q_bar.value = min(1.0, ew_q / 10)
         self._ns_q_bar.draw(surf)
         self._ew_q_bar.draw(surf)
-
-        # Text labels for bars
-        y_bar = self._ns_q_bar._rect.y - 14
-        surf.blit(font.render(
-            f'{self._inter.inter_id}  NS:{ns[:1]} q={ns_q}  EW:{ew[:1]} q={ew_q}  '
-            f't={pm.time_remaining:.0f}s  [{pm.scheme}]',
-            True, _TEXT_DIM), (x + pad, y_bar))
 
     def handle_event(self, event: pygame.event.Event) -> list[Change]:
         changes: list[Change] = []
@@ -556,7 +563,7 @@ class SpawnerPanel:
         pad = 6
         for wgt in [self._rate, self._mult, self._jitter]:
             dh = wgt.layout(x + pad, y, w - pad * 2); y += dh; total += dh
-        return total + 4
+        return total + 6 + 4 * 18 + 4   # gap + 4 info lines + bottom padding
 
     def draw(self, surf: pygame.Surface, font: pygame.font.Font,
              network=None) -> None:
@@ -635,7 +642,9 @@ class CarPanel:
         pad = 6
         x   = self._hdr._rect.x + pad
         y   = self._hdr._rect.bottom + 4
-        route_ids = ' → '.join(s.seg_id for s in c.route.segments)
+        _full_route = ' > '.join(s.seg_id for s in c.route.segments)
+        route_ids = (_full_route if len(_full_route) <= 44
+                     else _full_route[:41] + '...')
         lines = [
             (f'Car #{c.car_id}',                           _TEXT),
             (f'State:  {c.state}',                         _TEXT_DIM),
@@ -689,7 +698,7 @@ class StatsPanel:
         lines = [
             (f'Sim time:     {network.sim_time:.0f} s  ({sim_min:.1f} min)', _TEXT),
             (f'Exited:       {n}  ({tput:.1f} cars/min)',                    _TEXT_DIM),
-            ('\u2500' * 28,                                                   _TEXT_DIM),
+            ('-' * 34,                                                        _TEXT_DIM),
             (f'Light wait — avg:  {avg:.1f} s',                              _TEXT),
             (f'           ± std:  {std:.1f} s',                              _TEXT_DIM),
             (f'           min:   {mn:.1f} s',                                _TEXT_DIM),
@@ -731,7 +740,15 @@ class Panel:
         self._panel_surf = pygame.Surface((PANEL_W, self._surf_h))
 
     def init_font(self) -> None:
-        self._font_sm = pygame.font.SysFont('Ubuntu Sans', 15)
+        # DejaVu Sans has broad Unicode coverage (arrows, symbols, etc.).
+        # Fall back through common alternatives to a plain system sans.
+        path = (pygame.font.match_font('dejavusans')
+                or pygame.font.match_font('liberationsans')
+                or pygame.font.match_font('freesans'))
+        if path:
+            self._font_sm = pygame.font.Font(path, 13)
+        else:
+            self._font_sm = pygame.font.SysFont('sans', 13)
 
     @property
     def font(self) -> pygame.font.Font:
