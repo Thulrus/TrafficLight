@@ -8,9 +8,159 @@ sees successive greens from west to east.
 """
 
 from __future__ import annotations
+import random
 from network import Network
 from intersection2 import Intersection2
 from spawner import Spawner
+from car2 import Route
+
+# ---------------------------------------------------------------------------
+# Multi-hop stochastic route planner (Stage 8)
+# ---------------------------------------------------------------------------
+
+_OPPOSITE  = {'N': 'S', 'S': 'N', 'E': 'W', 'W': 'E'}
+
+# For each entry arm, which exit arm corresponds to a driver's left / right turn.
+# Derived from screen-space geometry (y increases downward):
+#   left  = clockwise rotation of travel vector
+#   right = counter-clockwise rotation of travel vector
+_LEFT_EXIT  = {'N': 'E', 'S': 'W', 'E': 'N', 'W': 'S'}
+_RIGHT_EXIT = {'N': 'W', 'S': 'E', 'E': 'S', 'W': 'N'}
+
+# (entry_arm, exit_arm) → 'straight' | 'left' | 'right'
+_TURN_TYPE: dict[tuple[str, str], str] = {
+    ('N', 'S'): 'straight', ('N', 'E'): 'left',  ('N', 'W'): 'right',
+    ('S', 'N'): 'straight', ('S', 'W'): 'left',  ('S', 'E'): 'right',
+    ('E', 'W'): 'straight', ('E', 'N'): 'left',  ('E', 'S'): 'right',
+    ('W', 'E'): 'straight', ('W', 'S'): 'left',  ('W', 'N'): 'right',
+}
+
+
+def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
+    """Plan a single intersection traversal.
+
+    Returns ``[entry_ap, box_seg, dep_seg]`` for the chosen move, or ``[]``
+    when all weighted exits are zero (car cannot proceed).
+
+    Lane discipline:
+      - Lane 0 (innermost) may go straight OR turn left.
+      - Lane n-1 (outermost) may go straight OR turn right.
+      - Middle lanes: straight only.
+      - Single-lane (n==1): all moves allowed.
+
+    Weights are read from ``inter.exit_weights`` **at call time**, so live
+    changes take effect for any car that hasn't yet committed to this hop.
+    """
+    n_lanes      = inter.ns_lanes if arm in ('N', 'S') else inter.ew_lanes
+    straight_arm = _OPPOSITE[arm]
+    left_arm     = _LEFT_EXIT[arm]
+    right_arm    = _RIGHT_EXIT[arm]
+
+    possible: dict[str, float] = {}
+    for exit_arm, permitted in (
+        (straight_arm, True),
+        (left_arm,     lane == 0),
+        (right_arm,    lane == n_lanes - 1),
+    ):
+        if permitted:
+            w = inter.exit_weights.get(exit_arm, 1.0)
+            if w > 0.0:
+                possible[exit_arm] = w
+
+    if not possible:
+        return []
+
+    total_w = sum(possible.values())
+    r = random.random() * total_w
+    acc = 0.0
+    exit_arm = list(possible.keys())[-1]   # fallback
+    for a, w in possible.items():
+        acc += w
+        if r <= acc:
+            exit_arm = a
+            break
+
+    turn = _TURN_TYPE[(arm, exit_arm)]
+    n_exit_lanes = inter.ns_lanes if exit_arm in ('N', 'S') else inter.ew_lanes
+
+    _straights = {'N': inter.n_straights, 'S': inter.s_straights,
+                  'E': inter.e_straights, 'W': inter.w_straights}
+    _departs   = {'N': inter.n_departs,   'S': inter.s_departs,
+                  'E': inter.e_departs,   'W': inter.w_departs}
+    _lefts     = {'N': inter.n_left,  'S': inter.s_left,
+                  'E': inter.e_left,  'W': inter.w_left}
+    _rights    = {'N': inter.n_right, 'S': inter.s_right,
+                  'E': inter.e_right, 'W': inter.w_right}
+
+    if turn == 'straight':
+        box_seg = _straights[arm][lane]
+        dep_seg = _departs[exit_arm][lane]
+    elif turn == 'left':
+        box_seg = _lefts[arm]
+        dep_seg = _departs[exit_arm][0]
+    else:  # right
+        box_seg = _rights[arm]
+        dep_seg = _departs[exit_arm][n_exit_lanes - 1]
+
+    return [entry_ap, box_seg, dep_seg]
+
+
+def _make_route_extender(ap_info: dict):
+    """Return a shared route-extension callable for all spawners in a grid.
+
+    The returned function is stored on each ``Route.extender``.  It is called
+    in ``Route.advance()`` *before* the car steps off its current (last known)
+    segment.  This means:
+
+    * When called with an **approach** segment — the car is at the stop line,
+      about to enter the box.  The turn choice is made NOW using live
+      ``exit_weights``.  Returns ``[box_seg, dep_seg]``.
+
+    * When called with a **departure** segment — the car is leaving the box
+      on the far side.  Bridges to the next intersection's approach and
+      immediately plans that hop too (also using live weights).
+      Returns ``[next_ap, box2, dep2]``.
+
+    Because the choice always happens at the last possible moment, any change
+    to ``inter.exit_weights`` takes effect for every car that has not yet
+    crossed the stop line of the affected intersection.
+    """
+    def _extend(seg) -> list:
+        if seg.seg_id in ap_info:
+            # Approach → plan this intersection's box + departure right now.
+            inter, arm, lane = ap_info[seg.seg_id]
+            hop = _plan_one_hop(seg, inter, arm, lane)
+            # hop = [ap, box, dep]; strip 'ap' (already in the route).
+            return hop[1:] if len(hop) > 1 else []
+        else:
+            # Departure → bridge to the next intersection.
+            if not seg.successors:
+                return []
+            next_ap = seg.successors[0]
+            if next_ap.seg_id not in ap_info:
+                return []
+            inter, arm, lane = ap_info[next_ap.seg_id]
+            hop = _plan_one_hop(next_ap, inter, arm, lane)
+            return hop if hop else []
+    return _extend
+
+
+def _plan_one_route(entry_ap, ap_info: dict) -> list:
+    """Build a complete pre-planned multi-hop route (used by smoke tests).
+
+    Production spawners use ``_plan_one_hop`` + ``Route.extender`` so that
+    live exit-weight changes take effect for in-flight cars.
+    """
+    segs = []
+    cur_ap = entry_ap
+    while cur_ap is not None and cur_ap.seg_id in ap_info:
+        inter, arm, lane = ap_info[cur_ap.seg_id]
+        hop = _plan_one_hop(cur_ap, inter, arm, lane)
+        if not hop:
+            break
+        segs.extend(hop)
+        cur_ap = hop[-1].successors[0] if hop[-1].successors else None
+    return segs
 
 
 class GridBuilder:
@@ -120,54 +270,56 @@ class GridBuilder:
                     grid[c][r].s_departs[i].successors     = [grid[c][r + 1].n_approaches[i]]
                     grid[c][r + 1].n_departs[i].successors = [grid[c][r].s_approaches[i]]
 
-        # ── Edge spawners with explicit straight-through routes ───────
-        # One spawner per (arm edge position × lane index).
-        spawners: list[Spawner] = []
+        # ── Build approach-segment lookup for multi-hop route planner ──
+        # Maps seg_id → (inter, arm, lane_idx) for every approach segment.
+        ap_info: dict[str, tuple] = {}
+        for _col in grid:
+            for _inter in _col:
+                for _arm, _attr in (('N', 'n_approaches'), ('S', 's_approaches'),
+                                    ('E', 'e_approaches'), ('W', 'w_approaches')):
+                    for _li, _ap in enumerate(getattr(_inter, _attr)):
+                        ap_info[_ap.seg_id] = (_inter, _arm, _li)
 
-        def _add(sp_id: str, entry, segs: list) -> None:
+        # ── Edge spawners with lazy one-hop-at-a-time routing ─────────
+        # Each car's route starts as a single approach segment.  The extender
+        # fires when the car is about to leave the approach (at the stop line),
+        # reading live exit_weights at that exact moment.  Any weight change
+        # takes effect for every car that hasn't yet reached the stop line.
+        spawners: list[Spawner] = []
+        _ext = _make_route_extender(ap_info)  # shared by all spawners
+
+        def _add(sp_id: str, entry) -> None:
             sp = Spawner(sp_id, entry, spawns_per_second=spawn_rate)
-            sp.route_templates = [(segs, 1.0)]
+            _e = entry   # capture for closure
+
+            def _factory(e=_e):
+                # Just the approach; extender plans box+dep at the stop line.
+                r = Route([e])
+                r.extender = _ext
+                return r
+
+            sp.route_factory = _factory
             network.spawners.append(sp)
             spawners.append(sp)
 
-        # W edge → travelling east (EB: y = cy + off_i)
+        # W edge → travelling east
         for r in range(self.rows):
             for lane in range(self.ew_lanes):
-                segs: list = []
-                for c in range(self.cols):
-                    segs += [grid[c][r].w_approaches[lane],
-                             grid[c][r].w_straights[lane],
-                             grid[c][r].e_departs[lane]]
-                _add(f'sp_W{r}_L{lane}', grid[0][r].w_approaches[lane], segs)
+                _add(f'sp_W{r}_L{lane}', grid[0][r].w_approaches[lane])
 
-        # E edge → travelling west (WB: y = cy - off_i)
+        # E edge → travelling west
         for r in range(self.rows):
             for lane in range(self.ew_lanes):
-                segs = []
-                for c in range(self.cols - 1, -1, -1):
-                    segs += [grid[c][r].e_approaches[lane],
-                             grid[c][r].e_straights[lane],
-                             grid[c][r].w_departs[lane]]
-                _add(f'sp_E{r}_L{lane}', grid[self.cols - 1][r].e_approaches[lane], segs)
+                _add(f'sp_E{r}_L{lane}', grid[self.cols - 1][r].e_approaches[lane])
 
-        # N edge → travelling south (SB: x = cx - off_i)
+        # N edge → travelling south
         for c in range(self.cols):
             for lane in range(self.ns_lanes):
-                segs = []
-                for r in range(self.rows):
-                    segs += [grid[c][r].n_approaches[lane],
-                             grid[c][r].n_straights[lane],
-                             grid[c][r].s_departs[lane]]
-                _add(f'sp_N{c}_L{lane}', grid[c][0].n_approaches[lane], segs)
+                _add(f'sp_N{c}_L{lane}', grid[c][0].n_approaches[lane])
 
-        # S edge → travelling north (NB: x = cx + off_i)
+        # S edge → travelling north
         for c in range(self.cols):
             for lane in range(self.ns_lanes):
-                segs = []
-                for r in range(self.rows - 1, -1, -1):
-                    segs += [grid[c][r].s_approaches[lane],
-                             grid[c][r].s_straights[lane],
-                             grid[c][r].n_departs[lane]]
-                _add(f'sp_S{c}_L{lane}', grid[c][self.rows - 1].s_approaches[lane], segs)
+                _add(f'sp_S{c}_L{lane}', grid[c][self.rows - 1].s_approaches[lane])
 
         return grid, spawners

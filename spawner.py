@@ -66,6 +66,12 @@ class Spawner:
         # List of (segments_list, weight) tuples for weighted random routes.
         self.route_templates: list[tuple[list, float]] = []
 
+        # --- Live route factory (Stage 8+) ---
+        # Callable() -> list[LaneSegment].  When set, called fresh for every
+        # spawn instead of the static route_templates pool.  Allows routes to
+        # respond to live exit-weight changes on intersections.
+        self.route_factory: Callable | None = None
+
         # --- Timing jitter ---
         # 0.0 = perfectly uniform spawns; 1.0 = ±50 % interval variation.
         # At jitter=0.5 the inter-spawn interval is uniformly distributed
@@ -114,7 +120,15 @@ class Spawner:
         Stage 1: trivial single-segment route.
         Stage 2: finds the box segment connecting entry → departure.
         Stage 3+: weighted random choice from route_templates.
+        Stage 8+: live stochastic route from route_factory.
         """
+        if self.route_factory is not None:
+            result = self.route_factory()
+            if isinstance(result, Route):
+                return result
+            if result:
+                return Route(result)
+
         if self.route_templates:
             total = sum(w for _, w in self.route_templates)
             r = random.random() * total

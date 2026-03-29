@@ -397,6 +397,10 @@ class IntersectionPanel:
         self._ew_g   = Slider('EW green', 5.0, 60.0, 18.0, fmt='{:.0f}s')
         self._min_g  = Slider('Min green', 2.0, 20.0, 5.0, fmt='{:.0f}s')
         self._gap    = Slider('Gap-out',   1.0, 10.0, 3.0, fmt='{:.1f}s')
+        self._xw_n   = Slider('Exit ↑N wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
+        self._xw_s   = Slider('Exit ↓S wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
+        self._xw_e   = Slider('Exit →E wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
+        self._xw_w   = Slider('Exit ←W wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
         self._ns_q_bar = ProgressBar(color=_SIG['RED'])
         self._ew_q_bar = ProgressBar(color=_SIG['YELLOW'])
         self._y = 0   # top of this section (set in layout)
@@ -413,6 +417,11 @@ class IntersectionPanel:
         self._ew_g.value   = pm.green_time
         self._min_g.value  = pm.min_green
         self._gap.value    = pm.gap_time
+        ew = inter.exit_weights
+        self._xw_n.value = ew.get('N', 1.0)
+        self._xw_s.value = ew.get('S', 1.0)
+        self._xw_e.value = ew.get('E', 1.0)
+        self._xw_w.value = ew.get('W', 1.0)
 
     def layout(self, x: int, y: int, w: int) -> int:
         self._x, self._y, self._w = x, y, w
@@ -420,7 +429,8 @@ class IntersectionPanel:
         if self._hdr.collapsed or self._inter is None:
             return total
         pad = 6
-        for wgt in [self._scheme, self._ns_g, self._ew_g, self._min_g, self._gap]:
+        for wgt in [self._scheme, self._ns_g, self._ew_g, self._min_g, self._gap,
+                    self._xw_n, self._xw_s, self._xw_e, self._xw_w]:
             dh = wgt.layout(x + pad, y, w - pad * 2); y += dh; total += dh
         # Phase bar background
         total += 4
@@ -441,6 +451,8 @@ class IntersectionPanel:
             wgt.draw(surf, font)
         self._min_g.draw(surf, font, disabled=not adaptive)
         self._gap.draw(surf, font, disabled=pm.scheme != 'actuated')
+        for wgt in [self._xw_n, self._xw_s, self._xw_e, self._xw_w]:
+            wgt.draw(surf, font)
 
         # Live readout
         x, pad = self._x, 6
@@ -496,6 +508,14 @@ class IntersectionPanel:
         if self._gap.handle_event(event):
             self._inter.phase_manager.gap_time = self._gap.value
             changes.append(Change(iid, 'gap_time', self._gap.value))
+        if self._xw_n.handle_event(event):
+            self._inter.exit_weights['N'] = self._xw_n.value
+        if self._xw_s.handle_event(event):
+            self._inter.exit_weights['S'] = self._xw_s.value
+        if self._xw_e.handle_event(event):
+            self._inter.exit_weights['E'] = self._xw_e.value
+        if self._xw_w.handle_event(event):
+            self._inter.exit_weights['W'] = self._xw_w.value
         return changes
 
 

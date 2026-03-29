@@ -62,6 +62,10 @@ class Intersection2:
         self.box_half = box_half
         self.ns_lanes = max(1, ns_lanes)
         self.ew_lanes = max(1, ew_lanes)
+        # Per-intersection exit desirability (used by multi-hop route planner).
+        # Keys are arm names 'N'/'S'/'E'/'W'.  Higher weight = more cars want
+        # to leave via that arm.  U-turns are always excluded by the planner.
+        self.exit_weights: dict[str, float] = {'N': 1.0, 'S': 1.0, 'E': 1.0, 'W': 1.0}
 
         b, p = box_half, inter_id
         top, bottom = cy - arm_length, cy + arm_length
@@ -156,25 +160,41 @@ class Intersection2:
         self.e_straight = self.e_straights[0]
         self.w_straight = self.w_straights[0]
 
-        # ── Left-turn arcs  (driver's left) ─────────────────────────────
-        # N(→S) left → E exit
-        self.n_left  = LaneSegment(f'{p}_n_left',  [(cx,   cy-b), (cx+b*.6, cy-b*.5), (cx+b,  cy  )])
-        # S(→N) left → W exit
-        self.s_left  = LaneSegment(f'{p}_s_left',  [(cx,   cy+b), (cx-b*.6, cy+b*.5), (cx-b,  cy  )])
-        # E(→W) left → N exit
-        self.e_left  = LaneSegment(f'{p}_e_left',  [(cx+b, cy  ), (cx+b*.5, cy-b*.6), (cx,    cy-b)])
-        # W(→E) left → S exit
-        self.w_left  = LaneSegment(f'{p}_w_left',  [(cx-b, cy  ), (cx-b*.5, cy+b*.6), (cx,    cy+b)])
+        # Shorthand for innermost / outermost lane lateral offsets.
+        # Left turns use lane 0 (innermost); right turns use lane n-1 (outermost).
+        ni = ns_off[0];  no = ns_off[-1]   # NS inner / outer offset
+        ei = ew_off[0];  eo = ew_off[-1]   # EW inner / outer offset
+
+        # ── Left-turn arcs (driver's left) ──────────────────────────────
+        # Each arc is a 3-point quadratic spline whose control point sits at the
+        # intersection of the two tangent lines → smooth 90° corner.
+        #
+        # n_left: SB (N arm, lane 0, x = cx-ni) → EB (E depart, lane 0, y = cy+ei)
+        self.n_left  = LaneSegment(f'{p}_n_left',
+            [(cx - ni, cy - b), (cx - ni, cy + ei), (cx + b, cy + ei)])
+        # s_left: NB (S arm, lane 0, x = cx+ni) → WB (W depart, lane 0, y = cy-ei)
+        self.s_left  = LaneSegment(f'{p}_s_left',
+            [(cx + ni, cy + b), (cx + ni, cy - ei), (cx - b, cy - ei)])
+        # e_left: WB (E arm, lane 0, y = cy-ei) → NB (N depart, lane 0, x = cx+ni)
+        self.e_left  = LaneSegment(f'{p}_e_left',
+            [(cx + b, cy - ei), (cx + ni, cy - ei), (cx + ni, cy - b)])
+        # w_left: EB (W arm, lane 0, y = cy+ei) → SB (S depart, lane 0, x = cx-ni)
+        self.w_left  = LaneSegment(f'{p}_w_left',
+            [(cx - b, cy + ei), (cx - ni, cy + ei), (cx - ni, cy + b)])
 
         # ── Right-turn arcs (driver's right) ─────────────────────────────
-        # N(→S) right → W exit
-        self.n_right = LaneSegment(f'{p}_n_right', [(cx,   cy-b), (cx-b*.6, cy-b*.5), (cx-b,  cy  )])
-        # S(→N) right → E exit
-        self.s_right = LaneSegment(f'{p}_s_right', [(cx,   cy+b), (cx+b*.6, cy+b*.5), (cx+b,  cy  )])
-        # E(→W) right → S exit
-        self.e_right = LaneSegment(f'{p}_e_right', [(cx+b, cy  ), (cx+b*.5, cy+b*.6), (cx,    cy+b)])
-        # W(→E) right → N exit
-        self.w_right = LaneSegment(f'{p}_w_right', [(cx-b, cy  ), (cx-b*.5, cy-b*.6), (cx,    cy-b)])
+        # n_right: SB (N arm, lane n-1, x = cx-no) → WB (W depart, lane n-1, y = cy-eo)
+        self.n_right = LaneSegment(f'{p}_n_right',
+            [(cx - no, cy - b), (cx - no, cy - eo), (cx - b, cy - eo)])
+        # s_right: NB (S arm, lane n-1, x = cx+no) → EB (E depart, lane n-1, y = cy+eo)
+        self.s_right = LaneSegment(f'{p}_s_right',
+            [(cx + no, cy + b), (cx + no, cy + eo), (cx + b, cy + eo)])
+        # e_right: WB (E arm, lane n-1, y = cy-eo) → SB (S depart, lane n-1, x = cx-no)
+        self.e_right = LaneSegment(f'{p}_e_right',
+            [(cx + b, cy - eo), (cx - no, cy - eo), (cx - no, cy + b)])
+        # w_right: EB (W arm, lane n-1, y = cy+eo) → NB (N depart, lane n-1, x = cx+no)
+        self.w_right = LaneSegment(f'{p}_w_right',
+            [(cx - b, cy + eo), (cx + no, cy + eo), (cx + no, cy - b)])
 
         # ── Colour hints ─────────────────────────────────────────────────
         for seg in (*self.n_approaches, *self.s_approaches,
@@ -190,16 +210,31 @@ class Intersection2:
             seg.color_tag = 'turn'
 
         # ── Successor links ──────────────────────────────────────────────
-        # Each approach lane i routes to its matched straight[i] plus shared turns.
-        # Turns exit to ALL departure lanes of the target direction.
+        # Lane discipline: only the innermost approach lane (0) feeds the left-turn
+        # arc; only the outermost (n-1) feeds the right-turn arc; all lanes go
+        # straight.  For single-lane arms lane 0 == lane n-1 so all moves apply.
+        n = self.ns_lanes
         for i, ap in enumerate(self.n_approaches):
-            ap.successors = [self.n_straights[i], self.n_left, self.n_right]
+            succs = [self.n_straights[i]]
+            if i == 0:     succs.append(self.n_left)
+            if i == n - 1: succs.append(self.n_right)
+            ap.successors = succs
         for i, ap in enumerate(self.s_approaches):
-            ap.successors = [self.s_straights[i], self.s_left, self.s_right]
+            succs = [self.s_straights[i]]
+            if i == 0:     succs.append(self.s_left)
+            if i == n - 1: succs.append(self.s_right)
+            ap.successors = succs
+        m = self.ew_lanes
         for i, ap in enumerate(self.e_approaches):
-            ap.successors = [self.e_straights[i], self.e_left, self.e_right]
+            succs = [self.e_straights[i]]
+            if i == 0:     succs.append(self.e_left)
+            if i == m - 1: succs.append(self.e_right)
+            ap.successors = succs
         for i, ap in enumerate(self.w_approaches):
-            ap.successors = [self.w_straights[i], self.w_left, self.w_right]
+            succs = [self.w_straights[i]]
+            if i == 0:     succs.append(self.w_left)
+            if i == m - 1: succs.append(self.w_right)
+            ap.successors = succs
 
         # Straights exit to their matching departure lane.
         for i, seg in enumerate(self.n_straights): seg.successors = [self.s_departs[i]]
@@ -207,15 +242,16 @@ class Intersection2:
         for i, seg in enumerate(self.e_straights): seg.successors = [self.w_departs[i]]
         for i, seg in enumerate(self.w_straights): seg.successors = [self.e_departs[i]]
 
-        # Turns exit to all departure lanes of the target direction.
-        self.n_left.successors  = list(self.e_departs)
-        self.s_left.successors  = list(self.w_departs)
-        self.e_left.successors  = list(self.n_departs)
-        self.w_left.successors  = list(self.s_departs)
-        self.n_right.successors = list(self.w_departs)
-        self.s_right.successors = list(self.e_departs)
-        self.e_right.successors = list(self.s_departs)
-        self.w_right.successors = list(self.n_departs)
+        # Each turn arc exits to exactly the one departure lane it geometrically
+        # connects to: left turns → innermost lane [0], right turns → outermost [-1].
+        self.n_left.successors  = [self.e_departs[0]]
+        self.s_left.successors  = [self.w_departs[0]]
+        self.e_left.successors  = [self.n_departs[0]]
+        self.w_left.successors  = [self.s_departs[0]]
+        self.n_right.successors = [self.w_departs[-1]]
+        self.s_right.successors = [self.e_departs[-1]]
+        self.e_right.successors = [self.s_departs[-1]]
+        self.w_right.successors = [self.n_departs[-1]]
 
         # ── Signal groups ────────────────────────────────────────────────
         self.ns_signal = SignalGroup(f'{p}_ns')

@@ -24,13 +24,26 @@ _LOOKAHEAD_PX: float = 100.0
 
 
 class Route:
-    """An ordered list of LaneSegments from spawn to exit."""
+    """An ordered list of LaneSegments from spawn to exit.
+
+    Optional lazy extension
+    -----------------------
+    When ``extender`` is set to a callable, it is invoked the moment the car
+    enters its last known segment (a departure from an intersection).  The
+    callable receives that departure segment and must return a list of
+    LaneSegments to append (the next hop), or an empty list at grid edges.
+
+    This means exit-weight changes on any intersection take effect for every
+    car that hasn't yet committed to traversing that intersection — typically
+    within one intersection-traversal time (~3–6 s at normal speeds).
+    """
 
     def __init__(self, segments: list[LaneSegment]):
         if not segments:
             raise ValueError("Route must have at least one segment")
         self.segments = segments
         self.idx = 0
+        self.extender = None   # Callable[[LaneSegment], list] | None
 
     @property
     def current(self) -> LaneSegment:
@@ -42,6 +55,21 @@ class Route:
 
     def advance(self) -> bool:
         """Step to the next segment.  Returns True if the route continues."""
+        # Ask the extender for more segments BEFORE stepping off the current
+        # one.  Because advance() is called the moment the car physically exits
+        # a segment, firing here means:
+        #   - For an approach segment: the turn choice is made at the stop line
+        #     (latest possible moment — live exit_weights are always used).
+        #   - For a departure segment: bridges to the next intersection's
+        #     approach, box, and departure using that intersection's live weights.
+        # This eliminates the old behaviour where the first hop was committed
+        # at spawn time, making weight changes take effect for any car that
+        # hasn't yet reached the stop line of the intersection in question.
+        if (self.extender is not None
+                and self.idx == len(self.segments) - 1):
+            extra = self.extender(self.current)
+            if extra:
+                self.segments.extend(extra)
         self.idx += 1
         return not self.finished
 
@@ -235,6 +263,22 @@ class Car:
         Returns True if the car has exited the network (caller removes it).
         """
         self.trip_time += dt
+
+        # ── Eager route pre-planning for cross-boundary lookahead ──────────
+        # When the car is within _LOOKAHEAD_PX of the end of its last known
+        # segment (approach or departure), invoke the extender NOW — before
+        # _scan_ahead — so that the upcoming box/approach segment is visible
+        # for the forward-distance check.  The extender reads exit_weights at
+        # this moment (≈ 0.8 s before the stop line at full speed), making the
+        # turn choice nearly as live as it can be without position-tracking.
+        if (not self.route.finished
+                and self.route.extender is not None
+                and self.route.idx == len(self.route.segments) - 1):
+            seg = self.route.current
+            if seg.length_px - self.dist_along <= _LOOKAHEAD_PX:
+                extra = self.route.extender(seg)
+                if extra:
+                    self.route.segments.extend(extra)
 
         # --- Determine effective gap and lead speed ---
         car_blocker, car_gap = self._scan_ahead(all_cars)
