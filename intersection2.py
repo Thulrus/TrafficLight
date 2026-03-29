@@ -56,6 +56,8 @@ class Intersection2:
         gap_time: float       = 3.0,
         ns_lanes: int         = 1,
         ew_lanes: int         = 1,
+        kappa: float          = 5.0,   # sotl threshold
+        saturation: float     = 15.0,  # demand_responsive saturation
     ):
         self.inter_id = inter_id
         self.cx, self.cy = cx, cy
@@ -276,6 +278,14 @@ class Intersection2:
             min_green=min_green,
             max_green=max_green,
             gap_time=gap_time,
+            kappa=kappa,
+            saturation=saturation,
+            # Phase 0 = NS green: primary straight-through departures are NS roads.
+            # Phase 1 = EW green: primary departures are EW roads.
+            departure_segs=[
+                [*self.n_departs, *self.s_departs],
+                [*self.e_departs, *self.w_departs],
+            ],
         )
 
         # ── Conflict zones  (left-turn yields to oncoming straight) ─────

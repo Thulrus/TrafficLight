@@ -47,19 +47,20 @@ class Slider:
     H = 18
 
     def __init__(self, label: str, min_val: float, max_val: float,
-                 value: float, fmt: str = '{:.2f}'):
+                 value: float, fmt: str = '{:.2f}', hint: str = ''):
         self.label   = label
         self.min_val = min_val
         self.max_val = max_val
         self.value   = max(min_val, min(max_val, value))
         self.fmt     = fmt
+        self.hint    = hint
         self._rect   = pygame.Rect(0, 0, 200, self.H)
         self._drag   = False
 
     def layout(self, x: int, y: int, w: int) -> int:
         """Position the widget; returns height consumed."""
         self._rect = pygame.Rect(x, y, w, self.H)
-        return self.H + 4
+        return self.H + 4 + (14 if self.hint else 0)
 
     def draw(self, surf: pygame.Surface, font: pygame.font.Font,
              disabled: bool = False) -> None:
@@ -78,6 +79,11 @@ class Slider:
         lbl = f'{self.label}: {self.fmt.format(self.value)}'
         tx = font.render(lbl, True, col_txt)
         surf.blit(tx, (r.x + 4, r.y + 1))
+
+        if self.hint:
+            hint_col = (75, 75, 75) if disabled else _TEXT_DIM
+            surf.blit(font.render(self.hint, True, hint_col),
+                      (r.x + 4, r.bottom + 2))
 
     def handle_event(self, event: pygame.event.Event) -> bool:
         """Returns True if value changed."""
@@ -269,6 +275,102 @@ class SectionHeader:
 # Sub-panels
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# Two-line descriptions shown inside SchemeSelector.
+_SCHEME_DESCRIPTIONS: dict[str, tuple[str, str]] = {
+    'fixed':             ('Fixed green_time seconds per phase; ignores demand.',
+                          'Predictable and simple. Best for low-traffic grids.'),
+    'adaptive':          ('Switches early if current demand drops to zero,',
+                          'or next phase has more waiting cars (min/max apply).'),
+    'actuated':          ('Loop detector: green extends until no car seen for',
+                          'gap_time seconds near the stop line (max_green cap).'),
+    'max_pressure':      ('Switches to phase with highest pressure =',
+                          'approach queue minus departure backlog (1.2x hysteresis).'),
+    'sotl':              ('Self-Organising: gap-out like actuated, but also',
+                          'requires red-queue >= kappa before switching.'),
+    'demand_responsive': ('Webster optimal cycle: C=(1.5L+5)/(1-Y). Green split',
+                          'recalculated from live queue counts each cycle.'),
+}
+
+_SCHEME_ROW_H = 20
+
+
+class SchemeSelector:
+    """Vertical list of clickable scheme rows + two-line description of selected."""
+
+    def __init__(self, schemes: list[str], index: int = 0):
+        self.schemes = schemes
+        self.index   = max(0, min(index, len(schemes) - 1))
+        self._rows:  list[pygame.Rect] = []
+        self._desc_y: int = 0
+        self._x: int = 0
+
+    @property
+    def value(self) -> str:
+        return self.schemes[self.index]
+
+    # Inner pad between container border and row list
+    _PAD = 5
+    # Header bar height above the list
+    _HDR_H = 18
+
+    def layout(self, x: int, y: int, w: int) -> int:
+        self._x, self._w_total = x, w
+        ip = self._PAD
+        inner_x = x + ip
+        inner_w = w - ip * 2
+        # Rows start below the header bar + padding
+        row_y0 = y + self._HDR_H + ip
+        self._rows = [
+            pygame.Rect(inner_x, row_y0 + i * (_SCHEME_ROW_H + 2), inner_w, _SCHEME_ROW_H)
+            for i in range(len(self.schemes))
+        ]
+        list_h = len(self.schemes) * (_SCHEME_ROW_H + 2)
+        self._desc_y = row_y0 + list_h + 4
+        # Container rect covers header + rows + desc + bottom padding
+        total_inner = self._HDR_H + ip + list_h + 4 + 36 + ip  # 36 = 2 desc lines
+        self._container = pygame.Rect(x, y, w, total_inner)
+        return total_inner + 4   # +4 bottom margin
+
+    def draw(self, surf: pygame.Surface, font: pygame.font.Font,
+             disabled: bool = False) -> None:
+        # Container background + border
+        pygame.draw.rect(surf, _BG2, self._container, border_radius=4)
+        pygame.draw.rect(surf, _BORDER, self._container, 1, border_radius=4)
+
+        # "Signal Scheme" header bar inside container
+        hdr_rect = pygame.Rect(self._container.x, self._container.y,
+                               self._container.w, self._HDR_H)
+        pygame.draw.rect(surf, (45, 45, 55), hdr_rect,
+                         border_top_left_radius=4, border_top_right_radius=4)
+        surf.blit(font.render('Signal Scheme', True, _ACCENT),
+                  (hdr_rect.x + 6, hdr_rect.y + 2))
+
+        # Scheme rows
+        for i, (scheme, row) in enumerate(zip(self.schemes, self._rows)):
+            selected = (i == self.index)
+            bg  = _ACCENT if selected else (38, 38, 42)
+            fg  = (230, 230, 230) if selected else (_TEXT_DIM if disabled else _TEXT)
+            pygame.draw.rect(surf, bg, row, border_radius=3)
+            if not selected:
+                pygame.draw.rect(surf, _BORDER, row, 1, border_radius=3)
+            surf.blit(font.render(scheme, True, fg), (row.x + 6, row.y + 2))
+
+        # Two-line description of selected scheme
+        desc = _SCHEME_DESCRIPTIONS.get(self.value, ('', ''))
+        col  = _TEXT_DIM if not disabled else (60, 60, 60)
+        for i, ln in enumerate(desc):
+            surf.blit(font.render(ln, True, col),
+                      (self._x + self._PAD + 2, self._desc_y + i * 18))
+
+    def handle_event(self, event: pygame.event.Event) -> bool:
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for i, row in enumerate(self._rows):
+                if row.collidepoint(event.pos) and i != self.index:
+                    self.index = i
+                    return True
+        return False
+
+
 class GlobalControls:
     """Global simulation controls rendered at the top of the panel."""
 
@@ -278,10 +380,9 @@ class GlobalControls:
         self._rows    = Spinner('Rows', 1, 6, init.get('rows', 2))
         self._spacing = Slider('Spacing', 200.0, 600.0,
                                init.get('spacing', 380.0), fmt='{:.0f}px')
-        self._scheme  = CycleButton('Scheme',
-                                    ['fixed', 'adaptive', 'actuated'],
-                                    ['fixed', 'adaptive', 'actuated'].index(
-                                        init.get('scheme', 'fixed')))
+        _idx = (_ALL_SCHEMES.index(init.get('scheme', 'fixed'))
+                if init.get('scheme', 'fixed') in _ALL_SCHEMES else 0)
+        self._scheme  = SchemeSelector(_ALL_SCHEMES, _idx)
         self._ns_lanes = Spinner('NS lanes', 1, 4, init.get('ns_lanes', 1))
         self._ew_lanes = Spinner('EW lanes', 1, 4, init.get('ew_lanes', 1))
         self._rate    = Slider('Spawn rate (cars/s)', 0.0, 5.0,
@@ -349,11 +450,15 @@ class GlobalControls:
 
         # Rebuild-trigger widgets
         for wgt, param in [(self._cols, 'cols'), (self._rows, 'rows'),
-                           (self._spacing, 'spacing'), (self._scheme, 'scheme'),
+                           (self._spacing, 'spacing'),
                            (self._ns_lanes, 'ns_lanes'), (self._ew_lanes, 'ew_lanes')]:
             if wgt.handle_event(event):
                 self._needs_rebuild = True
                 changes.append(Change('global', param, wgt.value))
+
+        # Scheme is live-applied (no rebuild needed — only affects timing logic).
+        if self._scheme.handle_event(event):
+            changes.append(Change('global', 'set_scheme', self._scheme.value))
 
         # Live-apply widgets
         if self._rate.handle_event(event):
@@ -398,23 +503,34 @@ class GlobalControls:
     def debug(self) -> bool:    return self._debug.state
 
 
+_ALL_SCHEMES = ['fixed', 'adaptive', 'actuated',
+                'max_pressure', 'sotl', 'demand_responsive']
+
+
 class IntersectionPanel:
     """Per-intersection controls, shown when an intersection is selected."""
 
     def __init__(self):
         self._inter  = None
         self._hdr    = SectionHeader('Intersection')
-        self._scheme = CycleButton('Scheme', ['fixed', 'adaptive', 'actuated'])
+        self._scheme = SchemeSelector(_ALL_SCHEMES)
         self._ns_g   = Slider('NS green', 5.0, 60.0, 18.0, fmt='{:.0f}s')
         self._ew_g   = Slider('EW green', 5.0, 60.0, 18.0, fmt='{:.0f}s')
-        self._min_g  = Slider('Min green', 2.0, 20.0, 5.0, fmt='{:.0f}s')
-        self._gap    = Slider('Gap-out',   1.0, 10.0, 3.0, fmt='{:.1f}s')
-        self._xw_n   = Slider('Exit ↑N wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
-        self._xw_s   = Slider('Exit ↓S wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
-        self._xw_e   = Slider('Exit →E wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
-        self._xw_w   = Slider('Exit ←W wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
+        self._min_g  = Slider('Min green', 2.0, 20.0, 5.0, fmt='{:.0f}s',
+                              hint='Min time before adaptive/actuated can switch')
+        self._gap    = Slider('Gap-out', 1.0, 10.0, 3.0, fmt='{:.1f}s',
+                              hint='Switch after no car detected for this long')
+        self._kappa  = Slider('SOTL kappa', 1.0, 20.0, 5.0, fmt='{:.0f}',
+                              hint='Min red-queue size required before switching')
+        self._dr_sat = Slider('DR saturation', 5.0, 50.0, 15.0, fmt='{:.0f}',
+                              hint='Vehicles/phase that equals 100% demand')
+        self._xw_n   = Slider('Exit N wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
+        self._xw_s   = Slider('Exit S wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
+        self._xw_e   = Slider('Exit E wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
+        self._xw_w   = Slider('Exit W wt', 0.0, 5.0, 1.0, fmt='{:.1f}')
         self._ns_q_bar = ProgressBar(color=_SIG['RED'])
         self._ew_q_bar = ProgressBar(color=_SIG['YELLOW'])
+        self._apply_btn = pygame.Rect(0, 0, 0, 0)
         self._live_y = 0  # y of live-status area (set in layout)
         self._y = 0   # top of this section (set in layout)
         self._x = 0
@@ -425,11 +541,14 @@ class IntersectionPanel:
         if inter is None:
             return
         pm = inter.phase_manager
-        self._scheme.index = ['fixed', 'adaptive', 'actuated'].index(pm.scheme)
+        self._scheme.index = (_ALL_SCHEMES.index(pm.scheme)
+                              if pm.scheme in _ALL_SCHEMES else 0)
         self._ns_g.value   = pm.green_time
         self._ew_g.value   = pm.green_time
         self._min_g.value  = pm.min_green
         self._gap.value    = pm.gap_time
+        self._kappa.value  = pm.kappa
+        self._dr_sat.value = pm.saturation
         ew = inter.exit_weights
         self._xw_n.value = ew.get('N', 1.0)
         self._xw_s.value = ew.get('S', 1.0)
@@ -443,8 +562,13 @@ class IntersectionPanel:
             return total
         pad = 6
         for wgt in [self._scheme, self._ns_g, self._ew_g, self._min_g, self._gap,
+                    self._kappa, self._dr_sat,
                     self._xw_n, self._xw_s, self._xw_e, self._xw_w]:
             dh = wgt.layout(x + pad, y, w - pad * 2); y += dh; total += dh
+        # Apply-to-all button
+        bh = 24
+        self._apply_btn = pygame.Rect(x + pad, y, w - pad * 2, bh)
+        y += bh + 6; total += bh + 6
         # Live status section: separator gap + 2 text lines + 2 queue bars
         y += 8; total += 8
         self._live_y = y
@@ -460,14 +584,21 @@ class IntersectionPanel:
             return
 
         pm  = self._inter.phase_manager
-        adaptive = pm.scheme in ('adaptive', 'actuated')
+        uses_timing = pm.scheme != 'fixed'  # min_green active for all non-fixed
 
         for wgt in [self._scheme, self._ns_g, self._ew_g]:
             wgt.draw(surf, font)
-        self._min_g.draw(surf, font, disabled=not adaptive)
-        self._gap.draw(surf, font, disabled=pm.scheme != 'actuated')
+        self._min_g.draw(surf, font, disabled=not uses_timing)
+        self._gap.draw(surf, font,   disabled=pm.scheme not in ('actuated', 'sotl'))
+        self._kappa.draw(surf, font, disabled=pm.scheme != 'sotl')
+        self._dr_sat.draw(surf, font, disabled=pm.scheme != 'demand_responsive')
         for wgt in [self._xw_n, self._xw_s, self._xw_e, self._xw_w]:
             wgt.draw(surf, font)
+        # Apply-to-all button
+        pygame.draw.rect(surf, _BG3, self._apply_btn, border_radius=3)
+        pygame.draw.rect(surf, _BORDER, self._apply_btn, 1, border_radius=3)
+        surf.blit(font.render('Apply to all intersections', True, _TEXT_DIM),
+                  (self._apply_btn.x + 6, self._apply_btn.y + 5))
 
         # Live status (drawn in the area reserved by layout)
         x, pad = self._x, 6
@@ -527,6 +658,12 @@ class IntersectionPanel:
         if self._gap.handle_event(event):
             self._inter.phase_manager.gap_time = self._gap.value
             changes.append(Change(iid, 'gap_time', self._gap.value))
+        if self._kappa.handle_event(event):
+            self._inter.phase_manager.kappa = self._kappa.value
+            changes.append(Change(iid, 'kappa', self._kappa.value))
+        if self._dr_sat.handle_event(event):
+            self._inter.phase_manager.saturation = self._dr_sat.value
+            changes.append(Change(iid, 'saturation', self._dr_sat.value))
         if self._xw_n.handle_event(event):
             self._inter.exit_weights['N'] = self._xw_n.value
         if self._xw_s.handle_event(event):
@@ -535,6 +672,10 @@ class IntersectionPanel:
             self._inter.exit_weights['E'] = self._xw_e.value
         if self._xw_w.handle_event(event):
             self._inter.exit_weights['W'] = self._xw_w.value
+        # Apply-to-all button
+        if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                and self._apply_btn.collidepoint(event.pos)):
+            changes.append(Change(iid, 'apply_to_all', True))
         return changes
 
 

@@ -113,6 +113,11 @@ def main():
                     elif ch.param == 'global_rate':
                         for sp in spawners:
                             sp.spawns_per_second = ch.value
+                    elif ch.param == 'set_scheme':
+                        # Live-push scheme to every intersection — no rebuild needed.
+                        for icol in grid:
+                            for inter in icol:
+                                inter.phase_manager.scheme = ch.value
                     elif ch.param == 'fit_view':
                         _fit_camera(camera, grid, panel.globals.spacing)
                     elif ch.param == 'rebuild':
@@ -124,6 +129,19 @@ def main():
                             ew_lanes=panel.globals.ew_lanes)
                         panel.deselect()
                         _fit_camera(camera, grid, panel.globals.spacing)
+                elif ch.param == 'apply_to_all' and panel.selected_inter is not None:
+                    # Copy all timing settings from the selected intersection to every other.
+                    src = panel.selected_inter.phase_manager
+                    for icol in grid:
+                        for inter in icol:
+                            pm = inter.phase_manager
+                            pm.scheme     = src.scheme
+                            pm.green_time = src.green_time
+                            pm.min_green  = src.min_green
+                            pm.max_green  = src.max_green
+                            pm.gap_time   = src.gap_time
+                            pm.kappa      = src.kappa
+                            pm.saturation = src.saturation
 
             # ── Viewport keyboard ───────────────────────────────────
             if event.type == pygame.KEYDOWN:
@@ -225,7 +243,7 @@ def main():
         draw_spawners(screen, spawners, camera, panel.selected_spawner)
         draw_car_selection(screen, panel.selected_car, camera)
 
-        # Box outlines (highlight selected)
+        # Box outlines (highlight selected) + scheme override badge
         for col in grid:
             for inter in col:
                 b  = inter.box_half
@@ -233,6 +251,12 @@ def main():
                 size   = max(4, int(camera.scale(b * 2)))
                 border_col = (120, 180, 220) if inter is panel.selected_inter else (55, 55, 55)
                 pygame.draw.rect(screen, border_col, (sx, sy, size, size), 1)
+                # Amber badge when this intersection uses a different scheme
+                # from the global default set in GlobalControls.
+                if inter.phase_manager.scheme != panel.globals.scheme:
+                    badge = 8
+                    pygame.draw.rect(screen, (220, 160, 50),
+                                     (sx + size - badge - 1, sy + 1, badge, badge))
 
         panel.draw(screen, network, fps=clock.get_fps())
         pygame.display.flip()

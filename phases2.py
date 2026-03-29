@@ -8,15 +8,24 @@ Transition sequence:
                      → next GREEN …
 
 Three timing *schemes* control when the green phase ends:
-  'fixed'    — after exactly green_time seconds (default).
-  'adaptive' — between min_green and max_green; switches early when current
-               phase has no demand or next phase has more waiting cars.
-  'actuated' — after min_green a gap-out timer runs; green ends when no car
-               has been detected within gap_time seconds (max capped by
-               max_green).
+  'fixed'             — after exactly green_time seconds (default).
+  'adaptive'          — between min_green and max_green; switches early when
+                        current phase has no demand or next phase has more
+                        waiting cars.
+  'actuated'          — after min_green a gap-out timer runs; green ends when
+                        no car has been detected within gap_time seconds (max
+                        capped by max_green).
+  'max_pressure'      — approach queue minus departure backlog; switch when
+                        the next phase's net pressure exceeds the current's by
+                        _MP_RATIO (hysteresis prevents rapid oscillation).
+  'sotl'              — Self-Organising Traffic Lights: gap-out logic (same as
+                        actuated) PLUS the red-side queue must have grown to at
+                        least kappa vehicles before a switch is allowed.
+  'demand_responsive' — Webster optimal cycle C = (1.5L+5)/(1-Y); green split
+                        proportional to demand.  Recomputed every cycle.
 
-For adaptive/actuated to measure demand, pass cars_ref=network.cars at
-construction or assign it later; if None the manager falls back to 'fixed'.
+For schemes that measure demand, pass cars_ref=network.cars at construction
+or assign it later; if None the manager falls back to 'fixed' behaviour.
 """
 
 from __future__ import annotations
@@ -24,6 +33,12 @@ from network import SignalGroup
 
 # Pixels before stop line where the virtual loop detector sits.
 _DETECTOR_DIST: float = 80.0
+
+# max_pressure: next phase must exceed current pressure by this ratio to trigger.
+_MP_RATIO: float = 1.2
+
+# All timing schemes supported by PhaseManager.
+SCHEMES = ('fixed', 'adaptive', 'actuated', 'max_pressure', 'sotl', 'demand_responsive')
 
 
 class PhaseManager:
@@ -48,14 +63,18 @@ class PhaseManager:
         self,
         signal_groups: dict[str, SignalGroup],
         phases: list[dict[str, str]],
-        green_time: float    = 25.0,
-        yellow_time: float   = 3.0,
+        green_time: float     = 25.0,
+        yellow_time: float    = 3.0,
         clearance_time: float = 1.5,
-        scheme: str          = 'fixed',
-        min_green: float     = 5.0,
-        max_green: float     = 0.0,   # 0 → defaults to green_time
-        gap_time: float      = 3.0,
+        scheme: str           = 'fixed',
+        min_green: float      = 5.0,
+        max_green: float      = 0.0,    # 0 → defaults to green_time
+        gap_time: float       = 3.0,
         cars_ref: list | None = None,
+        # --- new scheme parameters ---
+        kappa: float          = 5.0,    # sotl: min red-queue size before switch
+        saturation: float     = 15.0,   # demand_responsive: cars = full demand
+        departure_segs: list | None = None,  # max_pressure per-phase depart lists
     ):
         if not phases:
             raise ValueError("PhaseManager needs at least one phase")
@@ -69,11 +88,15 @@ class PhaseManager:
         self.max_green      = max_green if max_green > 0 else green_time
         self.gap_time       = gap_time
         self.cars_ref: list = cars_ref if cars_ref is not None else []
+        self.kappa          = kappa
+        self.saturation     = saturation
+        self.departure_segs = departure_segs  # list[list[LaneSegment]] or None
 
-        self._phase_idx: int  = 0
-        self._sub_state: str  = 'GREEN'   # 'GREEN' | 'YELLOW' | 'CLEARANCE'
-        self._timer: float    = 0.0
-        self._gap_timer: float = 0.0      # time since last detector hit
+        self._phase_idx: int   = 0
+        self._sub_state: str   = 'GREEN'   # 'GREEN' | 'YELLOW' | 'CLEARANCE'
+        self._timer: float     = 0.0
+        self._gap_timer: float = 0.0       # time since last detector hit
+        self._dr_green: float  = green_time  # demand_responsive computed green
 
         # Apply the initial phase immediately.
         self._apply_phase(0)
@@ -136,25 +159,74 @@ class PhaseManager:
                     return True
         return False
 
+    def _departure_backlog(self, phase_idx: int) -> int:
+        """Count cars currently on the departure segments for *phase_idx*.
+
+        Used by max_pressure to discount pressure on congested exits.
+        Returns 0 if departure_segs was not provided.
+        """
+        if not self.departure_segs or phase_idx >= len(self.departure_segs):
+            return 0
+        dep_set = set(id(s) for s in self.departure_segs[phase_idx])
+        return sum(
+            1 for c in self.cars_ref
+            if not c.route.finished and id(c.route.current) in dep_set
+        )
+
+    def _compute_dr_green(self, next_idx: int) -> float:
+        """Webster optimal green time for *next_idx* phase.
+
+        C_opt = (1.5L + 5) / (1 - Y)  where L = total lost time per cycle,
+        Y = sum of phase demand / saturation.  Green split ∝ demand.
+        """
+        cur_idx = self._phase_idx  # phase still in CLEARANCE
+        L = len(self.phases) * (self.yellow_time + self.clearance_time)
+        sat = max(1.0, self.saturation)
+        y_next = min(0.95, self._demand_for(next_idx) / sat)
+        y_cur  = min(0.95, self._demand_for(cur_idx)  / sat)
+        Y = y_next + y_cur
+        if Y <= 1e-6:
+            return self.green_time
+        C = (1.5 * L + 5.0) / max(0.05, 1.0 - min(0.95, Y))
+        g = (C - L) * y_next / Y
+        return float(max(self.min_green, min(self.max_green, g)))
+
     def _should_leave_green(self) -> bool:
         """Return True when the current green phase should end."""
         if self.scheme == 'fixed' or not self.cars_ref:
             return self._timer >= self.green_time
 
-        # Adaptive and actuated both respect hard min/max bounds.
+        # All non-fixed schemes respect hard min/max bounds.
         if self._timer < self.min_green:
             return False
         if self._timer >= self.max_green:
             return True
 
+        nxt = (self._phase_idx + 1) % len(self.phases)
+
         if self.scheme == 'adaptive':
             cur_q  = self._demand_for(self._phase_idx)
-            next_q = self._demand_for((self._phase_idx + 1) % len(self.phases))
+            next_q = self._demand_for(nxt)
             # Switch if nothing left to serve OR next phase has more demand.
             return cur_q == 0 or next_q > cur_q
 
         if self.scheme == 'actuated':
             return self._gap_timer >= self.gap_time
+
+        if self.scheme == 'max_pressure':
+            cur_p  = (self._demand_for(self._phase_idx)
+                      - self._departure_backlog(self._phase_idx))
+            next_p = self._demand_for(nxt) - self._departure_backlog(nxt)
+            # Switch only when next pressure exceeds current by the hysteresis ratio.
+            return next_p > cur_p * _MP_RATIO
+
+        if self.scheme == 'sotl':
+            # Gap-out like actuated, but also require red-queue reached kappa.
+            red_queue = self._demand_for(nxt)
+            return self._gap_timer >= self.gap_time and red_queue >= self.kappa
+
+        if self.scheme == 'demand_responsive':
+            return self._timer >= self._dr_green
 
         # Fallback to fixed behaviour.
         return self._timer >= self.green_time
@@ -168,8 +240,8 @@ class PhaseManager:
         self._timer += dt
 
         if self._sub_state == 'GREEN':
-            # Actuated: maintain gap timer after min_green.
-            if self.scheme == 'actuated' and self._timer >= self.min_green:
+            # Actuated + SOTL: maintain gap timer after min_green.
+            if self.scheme in ('actuated', 'sotl') and self._timer >= self.min_green:
                 if self._car_at_detector():
                     self._gap_timer = 0.0
                 else:
@@ -190,7 +262,12 @@ class PhaseManager:
         elif self._sub_state == 'CLEARANCE':
             if self._timer >= self.clearance_time:
                 self._timer -= self.clearance_time
-                self._phase_idx = (self._phase_idx + 1) % len(self.phases)
+                next_idx = (self._phase_idx + 1) % len(self.phases)
+                # demand_responsive: compute the next phase's green time NOW,
+                # while we still have queue measurements from both phases.
+                if self.scheme == 'demand_responsive' and self.cars_ref:
+                    self._dr_green = self._compute_dr_green(next_idx)
+                self._phase_idx = next_idx
                 self._apply_phase(self._phase_idx)
                 self._sub_state = 'GREEN'
 
@@ -203,7 +280,12 @@ class PhaseManager:
     def time_remaining(self) -> float:
         """Seconds left in the current sub-state."""
         if self._sub_state == 'GREEN':
-            cap = self.green_time if self.scheme == 'fixed' else self.max_green
+            if self.scheme == 'fixed':
+                cap = self.green_time
+            elif self.scheme == 'demand_responsive':
+                cap = self._dr_green
+            else:
+                cap = self.max_green
             return max(0.0, cap - self._timer)
         if self._sub_state == 'YELLOW':
             return max(0.0, self.yellow_time - self._timer)
