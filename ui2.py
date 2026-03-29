@@ -284,13 +284,14 @@ class GlobalControls:
                                         init.get('scheme', 'fixed')))
         self._ns_lanes = Spinner('NS lanes', 1, 4, init.get('ns_lanes', 1))
         self._ew_lanes = Spinner('EW lanes', 1, 4, init.get('ew_lanes', 1))
-        self._rate    = Slider('Global rate', 0.0, 3.0,
-                               init.get('global_rate', 1.0), fmt='{:.2f}x')
+        self._rate    = Slider('Spawn rate (cars/s)', 0.0, 5.0,
+                               init.get('global_rate', 0.65), fmt='{:.2f}')
         self._speed   = Slider('Sim speed', 0.25, 8.0,
                                init.get('speed', 1.0), fmt='{:.1f}x')
         self._pause   = ToggleButton('Paused', init.get('paused', False))
         self._debug   = ToggleButton('Debug overlay', init.get('debug', False))
         self._rebuild_btn = pygame.Rect(0, 0, 0, 0)
+        self._fit_btn     = pygame.Rect(0, 0, 0, 0)
         self._needs_rebuild = False
 
         self._rebuild_widgets = [self._cols, self._rows, self._spacing,
@@ -312,9 +313,11 @@ class GlobalControls:
                     self._rate, self._speed, self._pause, self._debug]:
             dh = wgt.layout(x + pad, y, w - pad * 2)
             y += dh; total += dh
-        # Rebuild button
+        # Rebuild / Fit-view buttons
         bh = 26
         self._rebuild_btn = pygame.Rect(x + pad, y, w - pad * 2, bh)
+        y += bh + 4; total += bh + 4
+        self._fit_btn = pygame.Rect(x + pad, y, w - pad * 2, bh)
         total += bh + 6
         return total
 
@@ -333,6 +336,11 @@ class GlobalControls:
         lbl = 'Rebuild grid  ⟳' if self._needs_rebuild else 'Rebuild grid'
         surf.blit(font.render(lbl, True, _TEXT), (self._rebuild_btn.x + 6,
                                                    self._rebuild_btn.y + 5))
+        # Fit-view button
+        pygame.draw.rect(surf, _BG3, self._fit_btn, border_radius=3)
+        pygame.draw.rect(surf, _BORDER, self._fit_btn, 1, border_radius=3)
+        surf.blit(font.render('Fit view  ⊞', True, _TEXT),
+                  (self._fit_btn.x + 6, self._fit_btn.y + 5))
 
     def handle_event(self, event: pygame.event.Event) -> list[Change]:
         changes: list[Change] = []
@@ -362,6 +370,10 @@ class GlobalControls:
                 and self._rebuild_btn.collidepoint(event.pos)):
             self._needs_rebuild = False
             changes.append(Change('global', 'rebuild', True))
+        # Fit-view button click
+        if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                and self._fit_btn.collidepoint(event.pos)):
+            changes.append(Change('global', 'fit_view', True))
 
         return changes
 
@@ -525,26 +537,24 @@ class SpawnerPanel:
     def __init__(self):
         self._spawner = None
         self._hdr     = SectionHeader('Spawner')
-        self._rate    = Slider('Rate (cars/s)', 0.0, 3.0, 0.65, fmt='{:.2f}')
-        self._mult    = Slider('Multiplier',   0.0, 3.0, 1.0,  fmt='{:.2f}x')
-        self._str8    = Slider('Straight',     0.0, 1.0, 0.6,  fmt='{:.2f}')
-        self._left    = Slider('Left turn',    0.0, 1.0, 0.2,  fmt='{:.2f}')
+        self._rate    = Slider('Rate (cars/s)', 0.0, 5.0, 0.65, fmt='{:.2f}')
+        self._mult    = Slider('Multiplier',    0.0, 3.0, 1.0,  fmt='{:.2f}x')
+        self._jitter  = Slider('Jitter',        0.0, 1.0, 0.5,  fmt='{:.2f}')
 
     def select(self, spawner) -> None:
         self._spawner = spawner
         if spawner is None:
             return
-        self._rate.value = spawner.spawns_per_second
-        self._mult.value = spawner.rate_multiplier
-        self._str8.value = spawner.straight_fraction
-        self._left.value = spawner.left_fraction
+        self._rate.value   = spawner.spawns_per_second
+        self._mult.value   = spawner.rate_multiplier
+        self._jitter.value = spawner.jitter
 
     def layout(self, x: int, y: int, w: int) -> int:
         dy = self._hdr.layout(x, y, w); y += dy; total = dy
         if self._hdr.collapsed or self._spawner is None:
             return total
         pad = 6
-        for wgt in [self._rate, self._mult, self._str8, self._left]:
+        for wgt in [self._rate, self._mult, self._jitter]:
             dh = wgt.layout(x + pad, y, w - pad * 2); y += dh; total += dh
         return total + 4
 
@@ -553,22 +563,23 @@ class SpawnerPanel:
         self._hdr.draw(surf, font)
         if self._hdr.collapsed or self._spawner is None:
             return
-        for wgt in [self._rate, self._mult, self._str8, self._left]:
+        for wgt in [self._rate, self._mult, self._jitter]:
             wgt.draw(surf, font)
         sp = self._spawner
-        right = max(0.0, 1.0 - self._str8.value - self._left.value)
         live_n = sum(1 for c in (network.cars if network else [])
                      if c.spawner_id == sp.spawner_id)
-        lines = [
-            f'Right turn: {right:.2f}  (derived)',
-            f'Eff. rate: {sp.effective_rate:.2f} cars/s',
-            f'Spawned total: {sp.total_spawned}',
-            f'Live in network: {live_n}',
+        q = sp.queue_depth
+        q_col = (255, 160, 40) if q > 0 else _TEXT_DIM
+        lines: list[tuple[str, tuple]] = [
+            (f'Eff. rate:       {sp.effective_rate:.2f} cars/s', _TEXT_DIM),
+            (f'Spawned total:   {sp.total_spawned}',             _TEXT_DIM),
+            (f'Live in network: {live_n}',                       _TEXT_DIM),
+            (f'Queued:          {q}',                            q_col),
         ]
         pad = 6
-        y = self._left._rect.bottom + 6
-        for ln in lines:
-            surf.blit(font.render(ln, True, _TEXT_DIM), (self._hdr._rect.x + pad, y))
+        y = self._jitter._rect.bottom + 6
+        for ln, col in lines:
+            surf.blit(font.render(ln, True, col), (self._hdr._rect.x + pad, y))
             y += 18
 
     def handle_event(self, event: pygame.event.Event) -> list[Change]:
@@ -586,12 +597,9 @@ class SpawnerPanel:
         if self._mult.handle_event(event):
             self._spawner.rate_multiplier = self._mult.value
             changes.append(Change(sid, 'multiplier', self._mult.value))
-        if self._str8.handle_event(event):
-            self._spawner.straight_fraction = self._str8.value
-            changes.append(Change(sid, 'straight', self._str8.value))
-        if self._left.handle_event(event):
-            self._spawner.left_fraction = self._left.value
-            changes.append(Change(sid, 'left', self._left.value))
+        if self._jitter.handle_event(event):
+            self._spawner.jitter = self._jitter.value
+            changes.append(Change(sid, 'jitter', self._jitter.value))
         return changes
 
 

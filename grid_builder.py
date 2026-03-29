@@ -8,8 +8,9 @@ sees successive greens from west to east.
 """
 
 from __future__ import annotations
+import math
 import random
-from network import Network
+from network import Network, LaneSegment
 from intersection2 import Intersection2
 from spawner import Spawner
 from car2 import Route
@@ -288,13 +289,41 @@ class GridBuilder:
         spawners: list[Spawner] = []
         _ext = _make_route_extender(ap_info)  # shared by all spawners
 
-        def _add(sp_id: str, entry) -> None:
-            sp = Spawner(sp_id, entry, spawns_per_second=spawn_rate)
-            _e = entry   # capture for closure
+        def _make_stub(sp_id: str, approach: LaneSegment) -> LaneSegment:
+            """Create a full-spacing entry road leading into an edge approach.
 
-            def _factory(e=_e):
-                # Just the approach; extender plans box+dep at the stop line.
-                r = Route([e])
+            The stub is a plain segment (no signal, no stop-line) whose end
+            point is the approach's start point.  It extends one arm_length
+            outward, giving edge spawners the same road length as the road
+            between two intersections (spacing = 2 × arm_length total).
+
+            The extender treats the stub identically to a departure segment:
+            when the car nears the stub's end it reads the approach, plans
+            the full intersection hop, and adds [approach, box, dep] to the
+            route.  No changes needed anywhere else.
+            """
+            ap0 = approach.waypoints[0]   # outer edge of intersection arm
+            ap1 = approach.waypoints[1]   # stop-line side
+            # Unit vector pointing outward (away from the intersection)
+            dx, dy = ap0[0] - ap1[0], ap0[1] - ap1[1]
+            dist = math.hypot(dx, dy)
+            ux, uy = (dx / dist, dy / dist) if dist > 0 else (1.0, 0.0)
+            stub_start = (ap0[0] + self.arm_length * ux,
+                          ap0[1] + self.arm_length * uy)
+            stub = LaneSegment(f'stub_{sp_id}', [stub_start, ap0])
+            stub.successors = [approach]
+            network.add_segment(stub)
+            return stub
+
+        def _add(sp_id: str, entry) -> None:
+            stub = _make_stub(sp_id, entry)
+            sp = Spawner(sp_id, stub, spawns_per_second=spawn_rate)
+            _s = stub   # capture for closure
+
+            def _factory(s=_s):
+                # Start on the stub; extender bridges to approach then plans
+                # the intersection hop when the car nears the stub's end.
+                r = Route([s])
                 r.extender = _ext
                 return r
 

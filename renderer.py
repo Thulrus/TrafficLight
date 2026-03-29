@@ -176,12 +176,23 @@ def draw_network(screen: pygame.Surface, network: Network,
         draw_car(screen, car, camera)
 
 
+_badge_font: pygame.font.Font | None = None
+
+
+def _get_badge_font() -> pygame.font.Font:
+    global _badge_font
+    if _badge_font is None:
+        _badge_font = pygame.font.SysFont('monospace', 11, bold=True)
+    return _badge_font
+
+
 def draw_spawners(screen: pygame.Surface, spawners: list,
                   camera=None, selected=None) -> None:
     """Draw a dot at each spawner's entry point.
 
     Colour encodes load (green < 50%, yellow < 80%, red ≥ 80% based on
-    effective_rate vs a nominal max of 2 cars/s).
+    effective_rate vs a nominal max of 2 cars/s).  A small badge in the
+    corner shows the pending-queue depth when it is non-zero.
     """
     for sp in spawners:
         wx, wy = sp.entry.waypoints[0]
@@ -198,6 +209,15 @@ def draw_spawners(screen: pygame.Surface, spawners: list,
         pygame.draw.circle(screen, (200, 200, 200), (sx, sy), r, 1)
         if sp is selected:
             pygame.draw.circle(screen, (255, 255, 255), (sx, sy), r + 3, 2)
+
+        # Queue-depth badge
+        q = sp.queue_depth
+        if q > 0:
+            badge_col = (255, 120, 0) if q < 10 else (220, 40, 40)
+            lbl  = _get_badge_font().render(str(q), True, badge_col)
+            bx   = sx + r - 1
+            by   = sy - r - lbl.get_height() + 2
+            screen.blit(lbl, (bx, by))
 
 
 # ── HUD ───────────────────────────────────────────────────────────────────────

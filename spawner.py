@@ -1,8 +1,21 @@
 """spawner.py — Per-entry-point car generation with individual controls.
 
-Each Spawner is attached to a single entry LaneSegment and controls its own
-spawn rate independently of all other spawners.  This allows simulating
-scenarios like one busy arterial with light side-street traffic.
+Rate model
+----------
+effective_rate  =  spawns_per_second  ×  rate_multiplier
+
+``spawns_per_second`` is the **global base rate** — set from the GlobalControls
+slider and pushed to every spawner simultaneously.
+``rate_multiplier`` is a **per-spawner deviation** (default 1.0×) that lets
+individual entry points be busier or quieter than the grid average.
+
+Pending queue
+-------------
+When the entry road is full the spawner no longer silently drops cars.
+Instead, up to ``max_queue`` pending Routes are held in ``_pending``.
+On every tick the head of the queue is injected as soon as space appears.
+If the queue reaches ``max_queue``, new arrivals are dropped (rare at sane
+rates).  ``queue_depth`` is readable so the renderer can display a badge.
 """
 
 from __future__ import annotations
@@ -17,73 +30,42 @@ if TYPE_CHECKING:
 
 
 class Spawner:
-    """Generates cars at a specific network entry point.
-
-    Rate controls
-    -------------
-    effective_rate = spawns_per_second × rate_multiplier × global_multiplier
-
-    ``rate_multiplier`` is adjusted per-spawner (e.g. a UI slider specific to
-    this entry point).  ``global_multiplier`` is a network-wide scalar driven
-    by the global density slider.
-
-    Turn behaviour (used from Stage 3 onward when turn paths exist)
-    ---------------------------------------------------------------
-    straight_fraction : share going straight   (default 0.6)
-    left_fraction     : share turning left      (default 0.2)
-    right_fraction    : 1 − straight − left     (derived)
-
-    Destination routing (Stage 4+)
-    ------------------------------
-    route_weights : {exit_seg_id: weight}  — populated by GridBuilder.
-    If empty a trivial pass-through route is used (the entry segment itself).
-    """
+    """Generates cars at a specific network entry point."""
 
     def __init__(self, spawner_id: str, entry: LaneSegment,
                  spawns_per_second: float = 0.5):
         self.spawner_id = spawner_id
         self.entry = entry
 
-        # --- Rate controls (all independently adjustable) ---
-        self.spawns_per_second: float = spawns_per_second
-        self.rate_multiplier: float = 1.0    # per-spawner UI slider
-        self.global_multiplier: float = 1.0  # shared global density slider
-
-        # --- Turn behaviour (Stage 3+) ---
-        self.straight_fraction: float = 0.60
-        self.left_fraction: float     = 0.20
-        # right_fraction = 1 − straight − left  (derived, not stored)
-
-        # --- Destination weights (Stage 4+) ---
-        # Maps exit segment id → relative weight.
-        self.route_weights: dict[str, float] = {}
+        # --- Rate controls ---
+        self.spawns_per_second: float = spawns_per_second  # global base (cars/s)
+        self.rate_multiplier: float   = 1.0                # per-spawner ×factor
 
         # --- Departure segment (Stage 2+) ---
-        # When set, _make_route returns Route([entry, box_seg, departure]).
         self.departure: LaneSegment | None = None
 
-        # --- Route templates (Stage 3+) ---
-        # List of (segments_list, weight) tuples for weighted random routes.
+        # --- Route templates (Stage 3+, kept for compat) ---
         self.route_templates: list[tuple[list, float]] = []
 
         # --- Live route factory (Stage 8+) ---
-        # Callable() -> list[LaneSegment].  When set, called fresh for every
-        # spawn instead of the static route_templates pool.  Allows routes to
-        # respond to live exit-weight changes on intersections.
         self.route_factory: Callable | None = None
 
         # --- Timing jitter ---
-        # 0.0 = perfectly uniform spawns; 1.0 = ±50 % interval variation.
-        # At jitter=0.5 the inter-spawn interval is uniformly distributed
-        # over [0.75, 1.25] × (1/rate), giving organic platoon breaks.
+        # 0.0 = metronomic;  1.0 = ±50 % interval variation.
         self.jitter: float = 0.5
 
-        # --- Internal ---
+        # --- Pending queue (blocks-on-full handling) ---
+        self.max_queue: int = 20
+        self._pending: list[tuple[Route, float]] = []  # (route, time_queued_s)
+
+        # --- Simulation clock mirror (incremented by try_spawn) ---
+        self._sim_time: float = 0.0
+
+        # --- Internal accumulator ---
         self._accumulator: float = 0.0
 
         # --- Statistics ---
         self.total_spawned: int = 0
-        self.live_count: int = 0   # cars currently in network from this spawner
 
     # ------------------------------------------------------------------
     # Properties
@@ -92,20 +74,17 @@ class Spawner:
     @property
     def effective_rate(self) -> float:
         """Cars per second after all multipliers are applied."""
-        return max(0.0,
-                   self.spawns_per_second
-                   * self.rate_multiplier
-                   * self.global_multiplier)
+        return max(0.0, self.spawns_per_second * self.rate_multiplier)
 
     @property
-    def right_fraction(self) -> float:
-        return max(0.0, 1.0 - self.straight_fraction - self.left_fraction)
+    def queue_depth(self) -> int:
+        return len(self._pending)
 
     # ------------------------------------------------------------------
-    # Spawning
+    # Internal helpers
     # ------------------------------------------------------------------
 
-    def _entry_blocked(self, all_cars: list[Car]) -> bool:
+    def _entry_blocked(self, all_cars: list[Car], tight: bool = False) -> bool:
         """True if a car is already occupying the spawn zone at the entry."""
         min_dist = Car.MIN_GAP + Car.RADIUS * 2
         for car in all_cars:
@@ -114,14 +93,18 @@ class Spawner:
                     return True
         return False
 
-    def _make_route(self) -> Route:
-        """Build a Route for the next car.
+    def _lead_speed(self, all_cars: list[Car]) -> float:
+        """Speed of the nearest car already on the entry segment, or 0."""
+        best_dist = float('inf')
+        best_speed = 0.0
+        for car in all_cars:
+            if not car.route.finished and car.route.current is self.entry:
+                if car.dist_along < best_dist:
+                    best_dist = car.dist_along
+                    best_speed = car.speed
+        return best_speed
 
-        Stage 1: trivial single-segment route.
-        Stage 2: finds the box segment connecting entry → departure.
-        Stage 3+: weighted random choice from route_templates.
-        Stage 8+: live stochastic route from route_factory.
-        """
+    def _make_route(self) -> Route:
         if self.route_factory is not None:
             result = self.route_factory()
             if isinstance(result, Route):
@@ -140,51 +123,78 @@ class Spawner:
             return Route(list(self.route_templates[-1][0]))
 
         if self.departure is not None:
-            # Find the box segment that sits between entry and departure.
             for mid in self.entry.successors:
                 if self.departure in mid.successors:
                     return Route([self.entry, mid, self.departure])
-            # Fallback: direct 2-segment route.
             return Route([self.entry, self.departure])
 
         return Route([self.entry])
 
-    def try_spawn(self, dt: float, all_cars: list[Car]) -> list[Car]:
-        """Advance the timer and produce 0 or 1 new Car instances.
+    def _inject(self, route: Route, spawned: list[Car],
+                 initial_speed: float = 0.0,
+                 queue_time: float = 0.0) -> Car:
+        """Materialise a pending Route into a live Car.
 
-        The accumulator accrues fractional cars each tick; a car is emitted
-        each time it crosses a whole integer.  If the entry is congested
-        (queue backed up to the spawn point), the spawn is suppressed rather
-        than forcing a car on top of existing traffic.
+        ``queue_time`` is the number of simulation seconds the route spent
+        waiting in the pending queue.  The car is pre-aged so its trip_time
+        and wait_time already reflect the time it spent queued before entering
+        the network.
+        """
+        car = Car(route)
+        car.spawner_id = self.spawner_id
+        car.speed = min(initial_speed, car.max_speed)
+        if queue_time > 0.0:
+            car.trip_time = queue_time
+            car.wait_time = queue_time
+        spawned.append(car)
+        self.total_spawned += 1
+        return car
+
+    # ------------------------------------------------------------------
+    # Spawning
+    # ------------------------------------------------------------------
+
+    def try_spawn(self, dt: float, all_cars: list[Car]) -> list[Car]:
+        """Advance the timer and produce zero or more new Car instances.
+
+        Cars blocked by a full entry road are held in the pending queue
+        rather than dropped.  Queued cars are injected first each tick.
         """
         if self.effective_rate <= 0:
             return []
 
-        self._accumulator += dt * self.effective_rate
-
-        # Cap to prevent burst spawning after a long pause at high speed.
-        self._accumulator = min(self._accumulator, 2.0)
-
+        self._sim_time += dt
         spawned: list[Car] = []
 
+        # 1. Drain pending queue into the network whenever there is room.
+        #    Queued cars are already physically present — inject them at the
+        #    speed of the lead car so the platoon moves off together rather
+        #    than each car re-accelerating from rest.
+        while self._pending and not self._entry_blocked(all_cars + spawned):
+            lead_v = self._lead_speed(all_cars + spawned)
+            route, queued_at = self._pending.pop(0)
+            self._inject(route, spawned, initial_speed=lead_v,
+                         queue_time=self._sim_time - queued_at)
+
+        # 2. Advance the accumulator.
+        self._accumulator += dt * self.effective_rate
+        # Cap to prevent a burst after a long pause at high sim-speed.
+        self._accumulator = min(self._accumulator, float(self.max_queue + 2))
+
+        # 3. Convert accumulator ticks into cars / pending entries.
         while self._accumulator >= 1.0:
-            # Subtract a jittered interval so consecutive spawns are not
-            # perfectly evenly spaced.  jitter=0.5 → ±25 % of the base period.
             self._accumulator -= 1.0 + random.uniform(
                 -self.jitter * 0.5, self.jitter * 0.5
             )
-
-            if self._entry_blocked(all_cars):
-                continue  # Road is full — suppress this spawn
-
             route = self._make_route()
-            car = Car(route)
-            car.spawner_id = self.spawner_id
-            spawned.append(car)
-            self.total_spawned += 1
+            if not self._entry_blocked(all_cars + spawned):
+                self._inject(route, spawned)
+            elif len(self._pending) < self.max_queue:
+                self._pending.append((route, self._sim_time))
+            # else queue full — drop this one car (rare)
 
         return spawned
 
     def __repr__(self) -> str:
         return (f'Spawner({self.spawner_id!r}, entry={self.entry.seg_id!r}, '
-                f'rate={self.effective_rate:.2f}/s)')
+                f'rate={self.effective_rate:.2f}/s, q={self.queue_depth})')

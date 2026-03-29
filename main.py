@@ -1,18 +1,21 @@
 """main.py — 2×N grid of signalised intersections with interactive UI.
 
 Viewport controls:
-  Left-click intersection box  → select intersection (detail panel)
-  Left-click spawner dot       → select spawner (detail panel)
-  Left-click empty space       → deselect
-  Arrows / drag                → pan camera
-  Scroll (viewport)            → zoom
-  R                            → reset camera
-  D                            → toggle debug overlay
-  SPACE                        → pause / resume
-  +/-                          → sim speed
+  Left-click (release, no drag)  → select intersection / spawner / deselect
+  Left-click drag                → pan camera
+  Middle-mouse drag              → pan camera (unambiguous)
+  Right-click                    → select / deselect car
+  Scroll wheel                   → zoom in/out (anchored to cursor)
+  Arrow keys                     → pan camera
+  R                              → reset zoom=1, re-centre on grid
+  F / Home                       → fit view — zoom+pan to show full simulation
+  D                              → toggle debug overlay
+  SPACE                          → pause / resume
+  +/-                            → sim speed
 
 Panel controls are mouse-driven (sliders, spinners, cycle buttons).
 The Rebuild button (or any grid-dimension change) restarts the simulation.
+The Fit view button in the panel does the same as the F key.
 """
 
 import sys
@@ -48,13 +51,14 @@ def _build(cols: int, rows: int, spacing: float, scheme: str,
 
 
 def _fit_camera(camera: Camera, grid: list, spacing: float) -> None:
-    """Centre camera so the whole grid is visible."""
+    """Zoom and pan so the whole simulation (including entry stubs) is visible."""
     cols = len(grid)
     rows = len(grid[0])
-    cx = spacing / 2 + (cols - 1) * spacing / 2
-    cy = spacing / 2 + (rows - 1) * spacing / 2
-    camera.zoom = 1.0
-    camera.center_on(cx, cy)
+    al = spacing / 2.0   # arm_length == stub_length
+    camera.fit_to_world_rect(-al, -al,
+                              cols * spacing + al,
+                              rows * spacing + al,
+                              margin_px=40)
 
 
 def main():
@@ -65,25 +69,29 @@ def main():
 
     init = dict(cols=2, rows=2, spacing=380.0, scheme='fixed',
                 ns_lanes=1, ew_lanes=1,
-                global_rate=1.0, speed=1.0, paused=False, debug=False)
+                global_rate=0.65, speed=1.0, paused=False, debug=False)
     panel = Panel(panel_x=SIM_WIDTH, height=HEIGHT, init=init)
     panel.init_font()
 
-    spawn_rate = 0.65
     network, grid, spawners = _build(
-        init['cols'], init['rows'], init['spacing'], init['scheme'], spawn_rate,
+        init['cols'], init['rows'], init['spacing'], init['scheme'],
+        init['global_rate'],
         ns_lanes=init['ns_lanes'], ew_lanes=init['ew_lanes'])
 
     camera = Camera(SIM_WIDTH, HEIGHT)
     _fit_camera(camera, grid, init['spacing'])
 
-    # Apply initial global_rate to all spawners
-    for sp in spawners:
-        sp.global_multiplier = init['global_rate']
-
     paused     = False
     speed      = 1.0
     show_debug = False
+
+    # ── Left-mouse-button click/drag state ──────────────────────────
+    _lmb_down       = False
+    _lmb_start      = (0, 0)
+    _drag_last      = (0, 0)
+    _is_dragging    = False
+    _DRAG_THRESH_SQ = 25      # commit to drag after 5 px of movement
+    _cursor         = pygame.SYSTEM_CURSOR_ARROW
 
     while True:
         clock.tick(FPS)
@@ -104,16 +112,16 @@ def main():
                         show_debug = ch.value
                     elif ch.param == 'global_rate':
                         for sp in spawners:
-                            sp.global_multiplier = ch.value
+                            sp.spawns_per_second = ch.value
+                    elif ch.param == 'fit_view':
+                        _fit_camera(camera, grid, panel.globals.spacing)
                     elif ch.param == 'rebuild':
                         network, grid, spawners = _build(
                             panel.globals.cols, panel.globals.rows,
                             panel.globals.spacing, panel.globals.scheme,
-                            spawn_rate,
+                            panel.globals._rate.value,
                             ns_lanes=panel.globals.ns_lanes,
                             ew_lanes=panel.globals.ew_lanes)
-                        for sp in spawners:
-                            sp.global_multiplier = panel.globals._rate.value
                         panel.deselect()
                         _fit_camera(camera, grid, panel.globals.spacing)
 
@@ -133,19 +141,51 @@ def main():
                     panel.globals._debug.state = show_debug
                 elif event.key == pygame.K_ESCAPE:
                     panel.deselect()
+                elif event.key == pygame.K_r:
+                    # Reset zoom=1, re-centre on grid centre
+                    _sp = panel.globals.spacing
+                    _nc, _nr = len(grid), len(grid[0])
+                    camera.zoom = 1.0
+                    camera.center_on(_sp / 2 + (_nc - 1) * _sp / 2,
+                                     _sp / 2 + (_nr - 1) * _sp / 2)
+                elif event.key in (pygame.K_f, pygame.K_HOME):
+                    _fit_camera(camera, grid, panel.globals.spacing)
 
-            # ── Viewport click → selection ──────────────────────────
+            # ── Left-click: start drag or deferred selection ────────
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 if mx < SIM_WIDTH:
-                    inter = Panel.inter_at(grid, event.pos, camera)
-                    sp    = Panel.spawner_at(spawners, event.pos, camera)
-                    if inter:
-                        panel.select_intersection(inter)
-                    elif sp:
-                        panel.select_spawner(sp)
-                    else:
-                        panel.deselect()
+                    _lmb_down    = True
+                    _lmb_start   = (mx, my)
+                    _drag_last   = (mx, my)
+                    _is_dragging = False
+
+            if event.type == pygame.MOUSEMOTION and _lmb_down:
+                mx, my = event.pos
+                if not _is_dragging:
+                    ddx = mx - _lmb_start[0]
+                    ddy = my - _lmb_start[1]
+                    if ddx * ddx + ddy * ddy > _DRAG_THRESH_SQ:
+                        _is_dragging = True
+                if _is_dragging:
+                    camera.pan_by_screen_delta(mx - _drag_last[0],
+                                               my - _drag_last[1])
+                _drag_last = (mx, my)
+
+            if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                if not _is_dragging and _lmb_down:
+                    mx, my = event.pos
+                    if mx < SIM_WIDTH:
+                        inter = Panel.inter_at(grid, (mx, my), camera)
+                        sp    = Panel.spawner_at(spawners, (mx, my), camera)
+                        if inter:
+                            panel.select_intersection(inter)
+                        elif sp:
+                            panel.select_spawner(sp)
+                        else:
+                            panel.deselect()
+                _lmb_down    = False
+                _is_dragging = False
 
             # Right-click → select / deselect car
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
@@ -157,9 +197,24 @@ def main():
                     else:
                         panel.deselect()
 
-            # Pan / zoom only in viewport half
+            # Zoom, arrow-pan, MMB drag — viewport only
             if not (hasattr(event, 'pos') and event.pos[0] >= SIM_WIDTH):
-                camera.handle_event(event, SIM_WIDTH // 2, HEIGHT // 2)
+                camera.handle_event(event)
+
+        # ── Cursor: reflect hover / drag state ──────────────────────
+        if _is_dragging or camera._mmb_down:
+            _new_cursor = pygame.SYSTEM_CURSOR_SIZEALL
+        else:
+            _mx, _my = pygame.mouse.get_pos()
+            if _mx < SIM_WIDTH and (
+                    Panel.inter_at(grid, (_mx, _my), camera)
+                    or Panel.spawner_at(spawners, (_mx, _my), camera)):
+                _new_cursor = pygame.SYSTEM_CURSOR_HAND
+            else:
+                _new_cursor = pygame.SYSTEM_CURSOR_ARROW
+        if _new_cursor != _cursor:
+            pygame.mouse.set_cursor(_new_cursor)
+            _cursor = _new_cursor
 
         if not paused:
             for _ in range(max(1, round(speed))):
