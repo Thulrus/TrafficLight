@@ -24,6 +24,8 @@ class GridBuilder:
     green_time    : seconds per green phase
     yellow_time   : yellow transition seconds
     clearance     : all-red clearance seconds
+    ns_lanes      : number of approach lanes on N/S arms at every intersection
+    ew_lanes      : number of approach lanes on E/W arms at every intersection
     """
 
     def __init__(
@@ -39,6 +41,8 @@ class GridBuilder:
         min_green: float   = 5.0,
         max_green: float   = 0.0,   # 0 → defaults to green_time in PhaseManager
         gap_time: float    = 3.0,
+        ns_lanes: int      = 1,
+        ew_lanes: int      = 1,
     ):
         self.cols        = cols
         self.rows        = rows
@@ -52,6 +56,8 @@ class GridBuilder:
         self.min_green   = min_green
         self.max_green   = max_green
         self.gap_time    = gap_time
+        self.ns_lanes    = max(1, ns_lanes)
+        self.ew_lanes    = max(1, ew_lanes)
 
     # ------------------------------------------------------------------
     # Build
@@ -89,6 +95,8 @@ class GridBuilder:
                     min_green=self.min_green,
                     max_green=self.max_green,
                     gap_time=self.gap_time,
+                    ns_lanes=self.ns_lanes,
+                    ew_lanes=self.ew_lanes,
                 )
                 # Green-wave offset: col 0 is farthest into NS-green
                 # (will finish first → EW green starts there first).
@@ -98,19 +106,22 @@ class GridBuilder:
                 col.append(inter)
             grid.append(col)
 
-        # ── Link horizontal neighbours ────────────────────────────────
+        # ── Link horizontal neighbours (per lane) ──────────────────────
         for c in range(self.cols - 1):
             for r in range(self.rows):
-                grid[c][r].e_depart.successors     = [grid[c + 1][r].w_approach]
-                grid[c + 1][r].w_depart.successors = [grid[c][r].e_approach]
+                for i in range(self.ew_lanes):
+                    grid[c][r].e_departs[i].successors     = [grid[c + 1][r].w_approaches[i]]
+                    grid[c + 1][r].w_departs[i].successors = [grid[c][r].e_approaches[i]]
 
-        # ── Link vertical neighbours ──────────────────────────────────
+        # ── Link vertical neighbours (per lane) ────────────────────────
         for c in range(self.cols):
             for r in range(self.rows - 1):
-                grid[c][r].s_depart.successors     = [grid[c][r + 1].n_approach]
-                grid[c][r + 1].n_depart.successors = [grid[c][r].s_approach]
+                for i in range(self.ns_lanes):
+                    grid[c][r].s_departs[i].successors     = [grid[c][r + 1].n_approaches[i]]
+                    grid[c][r + 1].n_departs[i].successors = [grid[c][r].s_approaches[i]]
 
         # ── Edge spawners with explicit straight-through routes ───────
+        # One spawner per (arm edge position × lane index).
         spawners: list[Spawner] = []
 
         def _add(sp_id: str, entry, segs: list) -> None:
@@ -119,32 +130,44 @@ class GridBuilder:
             network.spawners.append(sp)
             spawners.append(sp)
 
-        # W edge → travelling east
+        # W edge → travelling east (EB: y = cy + off_i)
         for r in range(self.rows):
-            segs: list = []
-            for c in range(self.cols):
-                segs += [grid[c][r].w_approach, grid[c][r].w_straight, grid[c][r].e_depart]
-            _add(f'sp_W{r}', grid[0][r].w_approach, segs)
+            for lane in range(self.ew_lanes):
+                segs: list = []
+                for c in range(self.cols):
+                    segs += [grid[c][r].w_approaches[lane],
+                             grid[c][r].w_straights[lane],
+                             grid[c][r].e_departs[lane]]
+                _add(f'sp_W{r}_L{lane}', grid[0][r].w_approaches[lane], segs)
 
-        # E edge → travelling west
+        # E edge → travelling west (WB: y = cy - off_i)
         for r in range(self.rows):
-            segs = []
-            for c in range(self.cols - 1, -1, -1):
-                segs += [grid[c][r].e_approach, grid[c][r].e_straight, grid[c][r].w_depart]
-            _add(f'sp_E{r}', grid[self.cols - 1][r].e_approach, segs)
+            for lane in range(self.ew_lanes):
+                segs = []
+                for c in range(self.cols - 1, -1, -1):
+                    segs += [grid[c][r].e_approaches[lane],
+                             grid[c][r].e_straights[lane],
+                             grid[c][r].w_departs[lane]]
+                _add(f'sp_E{r}_L{lane}', grid[self.cols - 1][r].e_approaches[lane], segs)
 
-        # N edge → travelling south
+        # N edge → travelling south (SB: x = cx - off_i)
         for c in range(self.cols):
-            segs = []
-            for r in range(self.rows):
-                segs += [grid[c][r].n_approach, grid[c][r].n_straight, grid[c][r].s_depart]
-            _add(f'sp_N{c}', grid[c][0].n_approach, segs)
+            for lane in range(self.ns_lanes):
+                segs = []
+                for r in range(self.rows):
+                    segs += [grid[c][r].n_approaches[lane],
+                             grid[c][r].n_straights[lane],
+                             grid[c][r].s_departs[lane]]
+                _add(f'sp_N{c}_L{lane}', grid[c][0].n_approaches[lane], segs)
 
-        # S edge → travelling north
+        # S edge → travelling north (NB: x = cx + off_i)
         for c in range(self.cols):
-            segs = []
-            for r in range(self.rows - 1, -1, -1):
-                segs += [grid[c][r].s_approach, grid[c][r].s_straight, grid[c][r].n_depart]
-            _add(f'sp_S{c}', grid[c][self.rows - 1].s_approach, segs)
+            for lane in range(self.ns_lanes):
+                segs = []
+                for r in range(self.rows - 1, -1, -1):
+                    segs += [grid[c][r].s_approaches[lane],
+                             grid[c][r].s_straights[lane],
+                             grid[c][r].n_departs[lane]]
+                _add(f'sp_S{c}_L{lane}', grid[c][self.rows - 1].s_approaches[lane], segs)
 
         return grid, spawners

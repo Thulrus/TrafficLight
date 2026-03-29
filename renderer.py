@@ -103,6 +103,54 @@ def draw_car(screen: pygame.Surface, car, camera=None) -> None:
     pygame.draw.line(screen, (255, 255, 255), (sx, sy), tip, 1)
 
 
+def draw_car_selection(screen: pygame.Surface, car, camera=None) -> None:
+    """Draw a white ring around the selected car."""
+    if car is None:
+        return
+    wx, wy = car.world_pos
+    sx, sy = _to_screen((wx, wy), camera)
+    r = max(2, int(camera.scale(CAR_RADIUS) if camera else CAR_RADIUS))
+    pygame.draw.circle(screen, (255, 255, 255), (sx, sy), r + 4, 2)
+
+
+# ── Lane separator drawing ─────────────────────────────────────────────────────
+
+LANE_SEP_COLOR = (45, 55, 45)   # faint; visible against BG_COLOR (25,25,25)
+
+
+def _draw_lane_sep_pair(screen: pygame.Surface,
+                        seg_a: LaneSegment, seg_b: LaneSegment,
+                        camera=None) -> None:
+    """Draw a faint dashed midpoint line between two adjacent lane segments."""
+    n = max(len(seg_a.waypoints), len(seg_b.waypoints))
+    # Sample midpoints along both polylines at equal distance intervals.
+    samples = max(4, n * 4)
+    pts = []
+    for k in range(samples + 1):
+        frac = k / samples
+        d_a = frac * seg_a.length_px
+        d_b = frac * seg_b.length_px
+        ax, ay = seg_a.pos_at(d_a)
+        bx, by = seg_b.pos_at(d_b)
+        pts.append(_to_screen(((ax + bx) / 2, (ay + by) / 2), camera))
+    # Draw as dashes (every other segment of 4 pts).
+    seg_size = 4
+    for i in range(0, len(pts) - 1, seg_size * 2):
+        for j in range(seg_size):
+            if i + j + 1 < len(pts):
+                pygame.draw.line(screen, LANE_SEP_COLOR, pts[i + j], pts[i + j + 1], 1)
+
+
+def draw_intersection_lanes(screen: pygame.Surface, inter, camera=None) -> None:
+    """Draw faint lane separators for all multi-lane arms of an intersection."""
+    for lane_list in (inter.n_approaches, inter.s_approaches,
+                      inter.e_approaches, inter.w_approaches,
+                      inter.n_straights,  inter.s_straights,
+                      inter.e_straights,  inter.w_straights):
+        for i in range(len(lane_list) - 1):
+            _draw_lane_sep_pair(screen, lane_list[i], lane_list[i + 1], camera)
+
+
 # ── Full network draw ──────────────────────────────────────────────────────────
 
 def draw_network(screen: pygame.Surface, network: Network,
@@ -116,12 +164,40 @@ def draw_network(screen: pygame.Surface, network: Network,
         tag = getattr(seg, 'color_tag', 'default')
         draw_segment(screen, seg, camera, tag)
 
+    # Lane separators for multi-lane intersections.
+    for inter in network.intersections.values():
+        draw_intersection_lanes(screen, inter, camera)
+
     if show_conflict_zones:
         for cz in network.conflict_zones.values():
             draw_conflict_zone(screen, cz, camera)
 
     for car in network.cars:
         draw_car(screen, car, camera)
+
+
+def draw_spawners(screen: pygame.Surface, spawners: list,
+                  camera=None, selected=None) -> None:
+    """Draw a dot at each spawner's entry point.
+
+    Colour encodes load (green < 50%, yellow < 80%, red ≥ 80% based on
+    effective_rate vs a nominal max of 2 cars/s).
+    """
+    for sp in spawners:
+        wx, wy = sp.entry.waypoints[0]
+        sx, sy = _to_screen((wx, wy), camera)
+        load = sp.effective_rate / 2.0
+        if load < 0.5:
+            col = (80, 200, 80)
+        elif load < 0.8:
+            col = (220, 200, 50)
+        else:
+            col = (220, 60, 60)
+        r = 7 if sp is not selected else 9
+        pygame.draw.circle(screen, col, (sx, sy), r)
+        pygame.draw.circle(screen, (200, 200, 200), (sx, sy), r, 1)
+        if sp is selected:
+            pygame.draw.circle(screen, (255, 255, 255), (sx, sy), r + 3, 2)
 
 
 # ── HUD ───────────────────────────────────────────────────────────────────────

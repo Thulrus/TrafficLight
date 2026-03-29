@@ -93,6 +93,7 @@ class Car:
 
         self.wait_time: float = 0.0
         self.trip_time: float = 0.0
+        self.spawner_id: str | None = None
 
     # ------------------------------------------------------------------
     # Position queries

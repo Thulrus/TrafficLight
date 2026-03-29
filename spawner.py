@@ -71,6 +71,7 @@ class Spawner:
 
         # --- Statistics ---
         self.total_spawned: int = 0
+        self.live_count: int = 0   # cars currently in network from this spawner
 
     # ------------------------------------------------------------------
     # Properties
@@ -154,6 +155,7 @@ class Spawner:
 
             route = self._make_route()
             car = Car(route)
+            car.spawner_id = self.spawner_id
             spawned.append(car)
             self.total_spawned += 1
 
