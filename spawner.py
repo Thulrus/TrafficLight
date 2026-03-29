@@ -66,6 +66,12 @@ class Spawner:
         # List of (segments_list, weight) tuples for weighted random routes.
         self.route_templates: list[tuple[list, float]] = []
 
+        # --- Timing jitter ---
+        # 0.0 = perfectly uniform spawns; 1.0 = ±50 % interval variation.
+        # At jitter=0.5 the inter-spawn interval is uniformly distributed
+        # over [0.75, 1.25] × (1/rate), giving organic platoon breaks.
+        self.jitter: float = 0.5
+
         # --- Internal ---
         self._accumulator: float = 0.0
 
@@ -148,7 +154,11 @@ class Spawner:
         spawned: list[Car] = []
 
         while self._accumulator >= 1.0:
-            self._accumulator -= 1.0
+            # Subtract a jittered interval so consecutive spawns are not
+            # perfectly evenly spaced.  jitter=0.5 → ±25 % of the base period.
+            self._accumulator -= 1.0 + random.uniform(
+                -self.jitter * 0.5, self.jitter * 0.5
+            )
 
             if self._entry_blocked(all_cars):
                 continue  # Road is full — suppress this spawn

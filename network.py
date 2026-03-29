@@ -153,8 +153,15 @@ class Network:
         self.cars: list = []
 
         # Aggregate statistics
+        self.sim_time: float = 0.0
         self.total_exited: int = 0
         self.total_wait_time: float = 0.0
+
+        # Light-wait statistics (time cars spent blocked at red signals).
+        self.total_light_wait: float    = 0.0
+        self.sum_sq_light_wait: float   = 0.0
+        self.min_light_wait: float      = float('inf')
+        self.max_light_wait: float      = 0.0
 
     def add_segment(self, seg: LaneSegment) -> LaneSegment:
         self.segments[seg.seg_id] = seg
@@ -174,11 +181,35 @@ class Network:
             return 0.0
         return self.total_wait_time / self.total_exited
 
+    @property
+    def avg_light_wait(self) -> float:
+        if self.total_exited == 0:
+            return 0.0
+        return self.total_light_wait / self.total_exited
+
+    @property
+    def std_light_wait(self) -> float:
+        if self.total_exited < 2:
+            return 0.0
+        mean = self.total_light_wait / self.total_exited
+        variance = self.sum_sq_light_wait / self.total_exited - mean * mean
+        return math.sqrt(max(0.0, variance))
+
+    @property
+    def light_wait_range(self) -> tuple[float, float]:
+        """(min, max) light wait across all exited cars.  (0, 0) if none yet."""
+        if self.total_exited == 0:
+            return (0.0, 0.0)
+        mn = self.min_light_wait if self.min_light_wait != float('inf') else 0.0
+        return (mn, self.max_light_wait)
+
     def update(self, dt: float) -> None:
         """Tick all spawners and cars.  Remove exited cars and record stats."""
         # Clear conflict zone occupants before re-registering this tick.
         for cz in self.conflict_zones.values():
             cz.clear()
+
+        self.sim_time += dt
 
         # Tick intersection phase managers (Stage 2+).
         for inter in self.intersections.values():
@@ -200,3 +231,10 @@ class Network:
             self.cars.remove(car)
             self.total_exited += 1
             self.total_wait_time += car.wait_time
+            lw = car.light_wait_time
+            self.total_light_wait  += lw
+            self.sum_sq_light_wait += lw * lw
+            if lw < self.min_light_wait:
+                self.min_light_wait = lw
+            if lw > self.max_light_wait:
+                self.max_light_wait = lw

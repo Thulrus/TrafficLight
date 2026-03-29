@@ -627,6 +627,57 @@ class CarPanel:
         return []
 
 
+class StatsPanel:
+    """Collapsible section showing aggregate simulation statistics."""
+
+    def __init__(self):
+        self._hdr = SectionHeader('Simulation Stats', collapsed=False)
+
+    def layout(self, x: int, y: int, w: int) -> int:
+        dy = self._hdr.layout(x, y, w); y += dy; total = dy
+        if self._hdr.collapsed:
+            return total
+        return total + 8 * 18 + 8
+
+    def draw(self, surf: pygame.Surface, font: pygame.font.Font,
+             network) -> None:
+        self._hdr.draw(surf, font)
+        if self._hdr.collapsed or network is None:
+            return
+
+        x   = self._hdr._rect.x + 6
+        y   = self._hdr._rect.bottom + 4
+
+        n   = network.total_exited
+        mn, mx = network.light_wait_range
+        avg = network.avg_light_wait
+        std = network.std_light_wait
+        avg_all = network.average_wait_time
+        sim_min = network.sim_time / 60.0
+
+        # Throughput
+        tput = (n / sim_min) if sim_min > 0.001 else 0.0
+
+        lines = [
+            (f'Sim time:     {network.sim_time:.0f} s  ({sim_min:.1f} min)', _TEXT),
+            (f'Exited:       {n}  ({tput:.1f} cars/min)',                    _TEXT_DIM),
+            ('\u2500' * 28,                                                   _TEXT_DIM),
+            (f'Light wait — avg:  {avg:.1f} s',                              _TEXT),
+            (f'           ± std:  {std:.1f} s',                              _TEXT_DIM),
+            (f'           min:   {mn:.1f} s',                                _TEXT_DIM),
+            (f'           max:   {mx:.1f} s',                                _TEXT_DIM),
+            (f'Total wait — avg:  {avg_all:.1f} s  (incl. queuing)',          _TEXT_DIM),
+        ]
+        for txt, col in lines:
+            surf.blit(font.render(txt, True, col), (x, y))
+            y += 18
+
+    def handle_event(self, event: pygame.event.Event) -> list[Change]:
+        if self._hdr.handle_event(event):
+            return []
+        return []
+
+
 class Panel:
     """Owns all sub-panels; positioned at (panel_x, 0) within the window."""
 
@@ -639,6 +690,7 @@ class Panel:
         self.inter_pn = IntersectionPanel()
         self.spawn_pn = SpawnerPanel()
         self.car_pn   = CarPanel()
+        self.stats_pn = StatsPanel()
 
         # Selection state
         self.selected_inter   = None
@@ -721,18 +773,20 @@ class Panel:
             y += 4
             live   = len(network.cars)
             exited = network.total_exited
-            avg_w  = network.average_wait_time
             mv  = sum(1 for c in network.cars if c.state == 'MOVING')
             wl  = sum(1 for c in network.cars if c.state == 'WAITING_LIGHT')
             wc  = sum(1 for c in network.cars if c.state == 'WAITING_CAR')
             wk  = sum(1 for c in network.cars if c.state == 'WAITING_CONFLICT')
             for ln, col in [
                 (f'Live: {live}  Exited: {exited}  FPS: {fps:.0f}', _TEXT),
-                (f'Avg wait: {avg_w:.1f}s', _TEXT_DIM),
                 (f'Moving:{mv}  Light:{wl}  Car:{wc}  Conflict:{wk}', _TEXT_DIM),
             ]:
                 s.blit(f.render(ln, True, col), (6, y)); y += 18
             y += 4
+
+        # ── Stats panel ─────────────────────────────────────────────────
+        y += self.stats_pn.layout(0, y, w)
+        y += 6
 
         # Draw passes
         self.globals.draw(s, f)
@@ -742,6 +796,7 @@ class Panel:
             self.spawn_pn.draw(s, f, network)
         if self.selected_car is not None:
             self.car_pn.draw(s, f)
+        self.stats_pn.draw(s, f, network)
 
         return y
 
@@ -790,6 +845,7 @@ class Panel:
         changes += self.inter_pn.handle_event(event)
         changes += self.spawn_pn.handle_event(event)
         changes += self.car_pn.handle_event(event)
+        changes += self.stats_pn.handle_event(event)
         return changes
 
     # ------------------------------------------------------------------

@@ -82,8 +82,12 @@ class Car:
         self.route = route
         self.dist_along: float = 0.0
 
-        # Per-car speed variation adds realism (±15 %).
-        self.max_speed: float = self.MAX_SPEED * random.uniform(0.85, 1.15)
+        # Per-car driving-style variation (±25 % speed; wide time-gap spread
+        # gives a realistic mix of patient and aggressive drivers).
+        self.max_speed: float = self.MAX_SPEED * random.uniform(0.75, 1.25)
+        self.time_gap:  float = self.TIME_GAP  * random.uniform(0.65, 1.50)
+        self.acc:       float = self.ACC       * random.uniform(0.75, 1.25)
+        self.dec:       float = self.DEC       * random.uniform(0.75, 1.25)
         self.speed: float = 0.0
 
         # Diagnostics — updated every tick.
@@ -91,8 +95,9 @@ class Car:
         # 'MOVING' | 'WAITING_CAR' | 'WAITING_LIGHT' | 'WAITING_CONFLICT'
         self.blocker = None   # Car | 'SIGNAL' | ConflictZone | None
 
-        self.wait_time: float = 0.0
-        self.trip_time: float = 0.0
+        self.wait_time: float       = 0.0   # total time at speed < 1 px/s
+        self.light_wait_time: float = 0.0   # time blocked specifically by signals
+        self.trip_time: float       = 0.0
         self.spawner_id: str | None = None
 
     # ------------------------------------------------------------------
@@ -215,9 +220,9 @@ class Car:
         v    = self.speed
         v0   = self.max_speed
         s_st = (self.MIN_GAP
-                + max(0.0, v * self.TIME_GAP
-                      + v * (v - lead_speed) / (2.0 * math.sqrt(self.ACC * self.DEC))))
-        return self.ACC * (1.0 - (v / max(0.1, v0)) ** 4
+                + max(0.0, v * self.time_gap
+                      + v * (v - lead_speed) / (2.0 * math.sqrt(self.acc * self.dec))))
+        return self.acc * (1.0 - (v / max(0.1, v0)) ** 4
                            - (s_st / max(0.5, gap)) ** 2)
 
     # ------------------------------------------------------------------
@@ -263,7 +268,7 @@ class Car:
 
         # --- Acceleration ---
         if eff_gap == float('inf'):
-            acc = self.ACC * (1.0 - (self.speed / max(0.1, self.max_speed)) ** 4)
+            acc = self.acc * (1.0 - (self.speed / max(0.1, self.max_speed)) ** 4)
         else:
             acc = self._idm_acc(eff_gap, lead_speed)
 
@@ -271,6 +276,8 @@ class Car:
 
         if self.speed < 1.0:
             self.wait_time += dt
+        if self.state == 'WAITING_LIGHT':
+            self.light_wait_time += dt
 
         # --- Register in conflict zones (for Stage 3 occupancy checks) ---
         wx, wy = self.world_pos
