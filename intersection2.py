@@ -58,10 +58,13 @@ class Intersection2:
         ew_lanes: int         = 1,
         kappa: float          = 5.0,   # sotl threshold
         saturation: float     = 15.0,  # demand_responsive saturation
+        phasing: str          = 'permissive',  # 'permissive' | 'protected_left'
+        offset: float         = 0.0,   # coordination offset, seconds
     ):
         self.inter_id = inter_id
         self.cx, self.cy = cx, cy
         self.box_half = box_half
+        self.phasing = phasing
         self.ns_lanes = max(1, ns_lanes)
         self.ew_lanes = max(1, ew_lanes)
         # Per-intersection exit desirability (used by multi-hop route planner).
@@ -268,9 +271,56 @@ class Intersection2:
         for ap in self.w_approaches:
             self.ew_signal.attach(ap)
 
+        # ── Protected left-turn signals (4-phase phasing) ────────────────
+        # With permissive phasing a left turn shares its approach's signal and
+        # yields to oncoming traffic through a conflict zone.  With protected
+        # phasing the left-turn arcs get their own signal group and their own
+        # phase, so lefts never conflict — but every movement waits longer,
+        # because the cycle now has four phases to get through instead of two.
+        # Which trade wins depends entirely on how much left-turn demand there
+        # is, which is exactly the kind of thing worth being able to try.
+        self.ns_left_signal = SignalGroup(f'{p}_ns_left')
+        self.ew_left_signal = SignalGroup(f'{p}_ew_left')
+        for seg in (self.n_left, self.s_left):
+            self.ns_left_signal.attach(seg)
+            seg.stop_line_dist = 0.0
+        for seg in (self.e_left, self.w_left):
+            self.ew_left_signal.attach(seg)
+            seg.stop_line_dist = 0.0
+
+        if phasing == 'protected_left':
+            sig_groups = {'ns': self.ns_signal, 'ew': self.ew_signal,
+                          'nsl': self.ns_left_signal,
+                          'ewl': self.ew_left_signal}
+            phase_list = [
+                {'ns': 'GREEN', 'ew': 'RED', 'nsl': 'RED',   'ewl': 'RED'},
+                {'ns': 'RED',   'ew': 'RED', 'nsl': 'GREEN', 'ewl': 'RED'},
+                {'ns': 'RED',   'ew': 'GREEN', 'nsl': 'RED', 'ewl': 'RED'},
+                {'ns': 'RED',   'ew': 'RED', 'nsl': 'RED', 'ewl': 'GREEN'},
+            ]
+            dep_segs = [
+                [*self.n_departs, *self.s_departs],
+                [*self.e_departs, *self.w_departs],
+                [*self.e_departs, *self.w_departs],
+                [*self.n_departs, *self.s_departs],
+            ]
+        else:
+            # Permissive: left arcs are unsignalised and yield via conflict zones.
+            for seg in (self.n_left, self.s_left, self.e_left, self.w_left):
+                seg.stop_line_dist = None
+                seg.signal_group = None
+            sig_groups = {'ns': self.ns_signal, 'ew': self.ew_signal}
+            phase_list = [{'ns': 'GREEN', 'ew': 'RED'},
+                          {'ns': 'RED', 'ew': 'GREEN'}]
+            dep_segs = [
+                [*self.n_departs, *self.s_departs],
+                [*self.e_departs, *self.w_departs],
+            ]
+
         self.phase_manager = PhaseManager(
-            signal_groups={'ns': self.ns_signal, 'ew': self.ew_signal},
-            phases=[{'ns': 'GREEN', 'ew': 'RED'}, {'ns': 'RED', 'ew': 'GREEN'}],
+            signal_groups=sig_groups,
+            phases=phase_list,
+            offset=offset,
             green_time=green_time,
             yellow_time=yellow_time,
             clearance_time=clearance_time,
@@ -280,12 +330,7 @@ class Intersection2:
             gap_time=gap_time,
             kappa=kappa,
             saturation=saturation,
-            # Phase 0 = NS green: primary straight-through departures are NS roads.
-            # Phase 1 = EW green: primary departures are EW roads.
-            departure_segs=[
-                [*self.n_departs, *self.s_departs],
-                [*self.e_departs, *self.w_departs],
-            ],
+            departure_segs=dep_segs,
         )
 
         # ── Conflict zones  (left-turn yields to oncoming straight) ─────
@@ -320,6 +365,29 @@ class Intersection2:
             *self.e_departs, *self.w_departs,
         ]
 
+    # ── Movement lookup ──────────────────────────────────────────────────
+    _TURN_OF = {
+        ('N', 'S'): 'straight', ('N', 'E'): 'left',  ('N', 'W'): 'right',
+        ('S', 'N'): 'straight', ('S', 'W'): 'left',  ('S', 'E'): 'right',
+        ('E', 'W'): 'straight', ('E', 'N'): 'left',  ('E', 'S'): 'right',
+        ('W', 'E'): 'straight', ('W', 'S'): 'left',  ('W', 'N'): 'right',
+    }
+
+    def path_for(self, arm: str, exit_arm: str, lane: int = 0):
+        """Return (box_segment, departure_segment) for one movement.
+
+        Used by the route planner and by incident handling, both of which need
+        to know which physical segments a given turn actually traverses.
+        """
+        turn = self._TURN_OF[(arm, exit_arm)]
+        low = arm.lower()
+        if turn == 'straight':
+            box = getattr(self, f'{low}_straights')[lane]
+        else:
+            box = getattr(self, f'{low}_{turn}')
+        deps = getattr(self, f'{exit_arm.lower()}_departs')
+        return box, deps[min(lane, len(deps) - 1)]
+
     # ── Per-frame update ─────────────────────────────────────────────────
     def update(self, dt: float) -> None:
         self.phase_manager.update(dt)
@@ -330,6 +398,9 @@ class Intersection2:
             network.add_segment(seg)
         network.add_signal_group(self.ns_signal)
         network.add_signal_group(self.ew_signal)
+        if self.phasing == 'protected_left':
+            network.add_signal_group(self.ns_left_signal)
+            network.add_signal_group(self.ew_left_signal)
         for cz in self._conflict_zones:
             network.add_conflict_zone(cz)
         network.intersections[self.inter_id] = self

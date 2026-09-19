@@ -37,6 +37,15 @@ _TURN_TYPE: dict[tuple[str, str], str] = {
 }
 
 
+def _exit_blocked(inter, arm: str, exit_arm: str, lane: int) -> bool:
+    """True if the box arc or departure for this move is closed."""
+    try:
+        box, dep = inter.path_for(arm, exit_arm, lane)
+    except (KeyError, IndexError, AttributeError):
+        return False
+    return bool(getattr(box, 'blocked', False) or getattr(dep, 'blocked', False))
+
+
 def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
     """Plan a single intersection traversal.
 
@@ -67,6 +76,13 @@ def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
             w = inter.exit_weights.get(exit_arm, 1.0)
             if w > 0.0:
                 possible[exit_arm] = w
+
+    # Drivers route around a closed lane rather than queueing into it, so an
+    # incident redistributes demand instead of simply deadlocking the grid.
+    open_exits = {a: w for a, w in possible.items()
+                  if not _exit_blocked(inter, arm, a, lane)}
+    if open_exits:
+        possible = open_exits
 
     if not possible:
         return []
@@ -194,7 +210,9 @@ class GridBuilder:
         gap_time: float    = 3.0,
         ns_lanes: int      = 1,
         ew_lanes: int      = 1,
+        phasing: str       = 'permissive',
     ):
+        self.phasing     = phasing
         self.cols        = cols
         self.rows        = rows
         self.spacing     = spacing
@@ -248,6 +266,7 @@ class GridBuilder:
                     gap_time=self.gap_time,
                     ns_lanes=self.ns_lanes,
                     ew_lanes=self.ew_lanes,
+                    phasing=self.phasing,
                 )
                 # Green-wave offset: col 0 is farthest into NS-green
                 # (will finish first → EW green starts there first).

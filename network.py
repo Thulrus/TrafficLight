@@ -35,6 +35,9 @@ class LaneSegment:
         # Zones this segment occupies for OTHER cars' benefit (priority
         # vehicles register here without being blocked by the zone).
         self.occupancy_zones: list[ConflictZone] = []
+        # Incident flag — a blocked segment cannot be entered.  Set from the
+        # UI to close a lane and watch the queue propagate upstream.
+        self.blocked: bool = False
 
         # Pre-compute cumulative distances for efficient pos_at / direction_at.
         self._cum: list[float] = [0.0]
@@ -152,10 +155,23 @@ class Network:
         self.spawners: list = []
         self.cars: list = []
 
+        # When True, a car will not enter an intersection box unless its exit
+        # has room.  A purely local rule that prevents a global deadlock; see
+        # Car._keep_clear_gap.
+        self.keep_box_clear: bool = True
+
+        # ── Spatial index (Phase 1) ───────────────────────────────────
+        # id(segment) → (dists, cars) with both lists sorted ascending by
+        # dist_along.  Rebuilt once per tick; turns the old O(N) per-car
+        # forward scan into a bisect + single step.
+        self.seg_index: dict[int, tuple[list[float], list]] = {}
+
         # Aggregate statistics
         self.sim_time: float = 0.0
         self.total_exited: int = 0
         self.total_wait_time: float = 0.0
+        self.total_trip_time: float = 0.0
+        self.total_stop_time: float = 0.0
 
         # Light-wait statistics (time cars spent blocked at red signals).
         self.total_light_wait: float    = 0.0
@@ -175,11 +191,58 @@ class Network:
         self.conflict_zones[cz.zone_id] = cz
         return cz
 
+    # ------------------------------------------------------------------
+    # Demand accounting
+    # ------------------------------------------------------------------
+
+    @property
+    def total_spawned(self) -> int:
+        return sum(sp.total_spawned for sp in self.spawners)
+
+    @property
+    def total_dropped(self) -> int:
+        """Cars that wanted to enter but were turned away (queue full).
+
+        This is *unmet demand* — it is information, not an error.  When it
+        climbs, offered demand exceeds what the network can physically accept.
+        """
+        return sum(sp.total_dropped for sp in self.spawners)
+
+    @property
+    def pending_demand(self) -> int:
+        """Cars currently held in spawner queues, waiting to enter."""
+        return sum(sp.queue_depth for sp in self.spawners)
+
+    @property
+    def offered_rate(self) -> float:
+        """Total cars/second currently being offered by all spawners."""
+        return sum(sp.effective_rate for sp in self.spawners)
+
+    @property
+    def served_rate(self) -> float:
+        """Cars/second that have completed their trip, averaged over the run."""
+        if self.sim_time <= 0.0:
+            return 0.0
+        return self.total_exited / self.sim_time
+
     @property
     def average_wait_time(self) -> float:
         if self.total_exited == 0:
             return 0.0
         return self.total_wait_time / self.total_exited
+
+    @property
+    def average_trip_time(self) -> float:
+        if self.total_exited == 0:
+            return 0.0
+        return self.total_trip_time / self.total_exited
+
+    @property
+    def average_stop_time(self) -> float:
+        """Mean seconds each completed trip spent fully stopped."""
+        if self.total_exited == 0:
+            return 0.0
+        return self.total_stop_time / self.total_exited
 
     @property
     def avg_light_wait(self) -> float:
@@ -203,6 +266,25 @@ class Network:
         mn = self.min_light_wait if self.min_light_wait != float('inf') else 0.0
         return (mn, self.max_light_wait)
 
+    def rebuild_index(self) -> None:
+        """Bucket every live car by its current segment, sorted by dist_along.
+
+        Cars move at most a couple of pixels per tick, so rebuilding once per
+        tick (rather than maintaining the structure incrementally) keeps the
+        ordering correct while staying simple and allocation-light.
+        """
+        buckets: dict[int, list] = {}
+        for car in self.cars:
+            if car.route.finished:
+                continue
+            buckets.setdefault(id(car.route.current), []).append(car)
+
+        index: dict[int, tuple[list[float], list]] = {}
+        for key, cars in buckets.items():
+            cars.sort(key=lambda c: c.dist_along)
+            index[key] = ([c.dist_along for c in cars], cars)
+        self.seg_index = index
+
     def update(self, dt: float) -> None:
         """Tick all spawners and cars.  Remove exited cars and record stats."""
         # Clear conflict zone occupants before re-registering this tick.
@@ -218,19 +300,25 @@ class Network:
 
         # Spawn
         for sp in self.spawners:
-            new_cars = sp.try_spawn(dt, self.cars)
+            new_cars = sp.try_spawn(dt, self)
             self.cars.extend(new_cars)
+
+        # Refresh the spatial index now that spawning is done, so every car
+        # sees a consistent snapshot during its own update.
+        self.rebuild_index()
 
         # Update cars
         exited = []
         for car in self.cars:
-            if car.update(dt, self.cars):
+            if car.update(dt, self):
                 exited.append(car)
 
         for car in exited:
             self.cars.remove(car)
             self.total_exited += 1
             self.total_wait_time += car.wait_time
+            self.total_trip_time += car.trip_time
+            self.total_stop_time += car.stopped_time
             lw = car.light_wait_time
             self.total_light_wait  += lw
             self.sum_sq_light_wait += lw * lw

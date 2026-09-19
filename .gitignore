@@ -1,3 +1,6 @@
 .venv2/
 .venv/
 __pycache__/
+*.pyc
+runs/
+*.csv

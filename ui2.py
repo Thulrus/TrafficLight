@@ -44,7 +44,7 @@ _SIG       = {'GREEN': _GREEN, 'YELLOW': _YELLOW, 'RED': _RED}
 class Slider:
     """Horizontal drag slider returning a float in [min_val, max_val]."""
 
-    H = 18
+    H = 22
 
     def __init__(self, label: str, min_val: float, max_val: float,
                  value: float, fmt: str = '{:.2f}', hint: str = ''):
@@ -71,14 +71,25 @@ class Slider:
 
         pygame.draw.rect(surf, col_bg, r, border_radius=3)
         t = (self.value - self.min_val) / max(1e-9, self.max_val - self.min_val)
-        fill_w = int(t * r.width)
-        pygame.draw.rect(surf, col_fg,
-                         pygame.Rect(r.x, r.y, fill_w, r.height), border_radius=3)
+
+        # Fill sits as a slim track along the bottom of the widget rather than
+        # a block behind the label — text over a half-filled bar is hard to
+        # read, and the label is the part that matters.
+        track_h = 3
+        track_y = r.bottom - track_h - 2
+        pygame.draw.rect(surf, _BG2,
+                         pygame.Rect(r.x + 3, track_y, r.width - 6, track_h),
+                         border_radius=2)
+        fill_w = int(t * (r.width - 6))
+        if fill_w > 0:
+            pygame.draw.rect(surf, col_fg,
+                             pygame.Rect(r.x + 3, track_y, fill_w, track_h),
+                             border_radius=2)
         pygame.draw.rect(surf, _BORDER, r, 1, border_radius=3)
 
         lbl = f'{self.label}: {self.fmt.format(self.value)}'
         tx = font.render(lbl, True, col_txt)
-        surf.blit(tx, (r.x + 4, r.y + 1))
+        surf.blit(tx, (r.x + 4, r.y))
 
         if self.hint:
             hint_col = (75, 75, 75) if disabled else _TEXT_DIM

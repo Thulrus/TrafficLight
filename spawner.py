@@ -66,6 +66,11 @@ class Spawner:
 
         # --- Statistics ---
         self.total_spawned: int = 0
+        # Cars that wanted to enter but found the queue full.  This is
+        # *unmet demand*: when it climbs, offered demand exceeds what the
+        # network can physically accept.  Surfaced in the stats panel rather
+        # than silently discarded.
+        self.total_dropped: int = 0
 
     # ------------------------------------------------------------------
     # Properties
@@ -84,25 +89,28 @@ class Spawner:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _entry_blocked(self, all_cars: list[Car], tight: bool = False) -> bool:
+    def _entry_cars(self, network, extra: list[Car]) -> list[Car]:
+        """Cars currently on the entry segment, nearest-first.
+
+        Reads the network's per-segment index (rebuilt each tick) and folds in
+        any cars spawned earlier in this same tick, which are not indexed yet.
+        """
+        entry = self.entry
+        indexed = network.seg_index.get(id(entry))
+        cars = list(indexed[1]) if indexed else []
+        cars.extend(c for c in extra
+                    if not c.route.finished and c.route.current is entry)
+        cars.sort(key=lambda c: c.dist_along)
+        return cars
+
+    def _entry_blocked(self, entry_cars: list[Car]) -> bool:
         """True if a car is already occupying the spawn zone at the entry."""
         min_dist = Car.MIN_GAP + Car.RADIUS * 2
-        for car in all_cars:
-            if not car.route.finished and car.route.current is self.entry:
-                if car.dist_along < min_dist:
-                    return True
-        return False
+        return bool(entry_cars) and entry_cars[0].dist_along < min_dist
 
-    def _lead_speed(self, all_cars: list[Car]) -> float:
+    def _lead_speed(self, entry_cars: list[Car]) -> float:
         """Speed of the nearest car already on the entry segment, or 0."""
-        best_dist = float('inf')
-        best_speed = 0.0
-        for car in all_cars:
-            if not car.route.finished and car.route.current is self.entry:
-                if car.dist_along < best_dist:
-                    best_dist = car.dist_along
-                    best_speed = car.speed
-        return best_speed
+        return entry_cars[0].speed if entry_cars else 0.0
 
     def _make_route(self) -> Route:
         if self.route_factory is not None:
@@ -154,7 +162,7 @@ class Spawner:
     # Spawning
     # ------------------------------------------------------------------
 
-    def try_spawn(self, dt: float, all_cars: list[Car]) -> list[Car]:
+    def try_spawn(self, dt: float, network) -> list[Car]:
         """Advance the timer and produce zero or more new Car instances.
 
         Cars blocked by a full entry road are held in the pending queue
@@ -170,8 +178,11 @@ class Spawner:
         #    Queued cars are already physically present — inject them at the
         #    speed of the lead car so the platoon moves off together rather
         #    than each car re-accelerating from rest.
-        while self._pending and not self._entry_blocked(all_cars + spawned):
-            lead_v = self._lead_speed(all_cars + spawned)
+        while self._pending:
+            entry_cars = self._entry_cars(network, spawned)
+            if self._entry_blocked(entry_cars):
+                break
+            lead_v = self._lead_speed(entry_cars)
             route, queued_at = self._pending.pop(0)
             self._inject(route, spawned, initial_speed=lead_v,
                          queue_time=self._sim_time - queued_at)
@@ -187,11 +198,14 @@ class Spawner:
                 -self.jitter * 0.5, self.jitter * 0.5
             )
             route = self._make_route()
-            if not self._entry_blocked(all_cars + spawned):
+            if not self._entry_blocked(self._entry_cars(network, spawned)):
                 self._inject(route, spawned)
             elif len(self._pending) < self.max_queue:
                 self._pending.append((route, self._sim_time))
-            # else queue full — drop this one car (rare)
+            else:
+                # Queue full: the network cannot accept this car.  Count it as
+                # unmet demand instead of discarding it silently.
+                self.total_dropped += 1
 
         return spawned
 

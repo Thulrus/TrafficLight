@@ -1,23 +1,21 @@
 """car2.py — Route-based Car with IDM-lite car-following model.
 
 Position is stored as (route.current_segment, dist_along) so a car is always
-on the lane graph.  Blocking detection is a spatial forward scan over ALL cars
-in the network, not just cars in the same queue.
+on the lane graph.  Blocking detection uses the network's per-segment spatial
+index, so a car sees whatever is genuinely in front of it regardless of which
+queue or approach that car came from.
 """
 
 from __future__ import annotations
 import math
 import random
+from bisect import bisect_right
 from typing import TYPE_CHECKING
 
 from network import LaneSegment
 
 if TYPE_CHECKING:
     from network import ConflictZone, SignalGroup
-
-# How wide a lane "shadow" to accept when searching for cars ahead.
-# Cars more than this many pixels laterally displaced are in a different lane.
-_LANE_HALF_W: float = 14.0
 
 # How far into the NEXT segment to look for blocked cars (cross-boundary scan).
 _LOOKAHEAD_PX: float = 100.0
@@ -118,15 +116,49 @@ class Car:
         self.dec:       float = self.DEC       * random.uniform(0.75, 1.25)
         self.speed: float = 0.0
 
-        # Diagnostics — updated every tick.
-        self.state: str = 'MOVING'
-        # 'MOVING' | 'WAITING_CAR' | 'WAITING_LIGHT' | 'WAITING_CONFLICT'
+        # ── Diagnostics — updated every tick ──────────────────────────
+        # Two orthogonal facts, deliberately kept separate:
+        #
+        #   constraint — WHAT currently limits me.  A car cruising happily at
+        #                full speed 200 px behind a leader is still
+        #                constrained by 'CAR'; that is not the same as being
+        #                stuck behind one.
+        #   motion     — HOW I am actually moving right now.
+        #
+        # Conflating the two (the old single `state` field) made a free-flowing
+        # car render as "waiting" and a dead-stopped car render as "moving".
+        # Colour by motion; report constraint.
+        # 'NONE'|'CAR'|'SIGNAL'|'CONFLICT'|'KEEP_CLEAR'|'INCIDENT'
+        self.constraint: str = 'NONE'
+        self.motion: str     = 'STOPPED'  # 'FREE'|'SLOW'|'STOPPED'
         self.blocker = None   # Car | 'SIGNAL' | ConflictZone | None
 
         self.wait_time: float       = 0.0   # total time at speed < 1 px/s
-        self.light_wait_time: float = 0.0   # time blocked specifically by signals
+        self.stopped_time: float    = 0.0   # total time in motion == 'STOPPED'
+        self.light_wait_time: float = 0.0   # time STOPPED at a signal
         self.trip_time: float       = 0.0
         self.spawner_id: str | None = None
+        # Seconds spent held at a stop line by the keep-clear rule.
+        self._hold_time: float = 0.0
+
+    # Speed below this counts as stopped (px/s).
+    STOPPED_SPEED: float = 2.0
+    # Fraction of a car's own desired speed below which it counts as crawling.
+    SLOW_FRACTION: float = 0.5
+
+    @property
+    def state(self) -> str:
+        """Legacy combined label, derived from constraint + motion.
+
+        Kept so older smoke tests keep working.  New code should read
+        ``constraint`` and ``motion`` directly.
+        """
+        if self.motion == 'FREE' or self.constraint == 'NONE':
+            return 'MOVING'
+        return {'CAR': 'WAITING_CAR', 'SIGNAL': 'WAITING_LIGHT',
+                'CONFLICT': 'WAITING_CONFLICT',
+                'KEEP_CLEAR': 'WAITING_CONFLICT',
+                'INCIDENT': 'WAITING_CONFLICT'}[self.constraint]
 
     # ------------------------------------------------------------------
     # Position queries
@@ -148,78 +180,176 @@ class Car:
     # Blocking detection
     # ------------------------------------------------------------------
 
-    def _scan_ahead(self, all_cars: list[Car]) -> tuple[Car | None, float]:
+    def _scan_ahead(self, network) -> tuple[Car | None, float]:
         """Find the nearest car ahead on the current segment OR the next one.
 
         Returns (blocker_car, gap_px) where gap is bumper-to-bumper distance,
         or (None, inf) when the road ahead is clear.
 
-        Same-segment:  lateral displacement check (_LANE_HALF_W) is applied.
-        Next-segment:  cars within _LOOKAHEAD_PX of the segment start are also
-                       considered, enabling smooth braking across the boundary.
+        Uses ``network.seg_index`` — cars bucketed per segment and sorted by
+        ``dist_along`` — so the search is a bisect plus one step instead of a
+        sweep over every car in the network.
+
+        Because every car on a given LaneSegment is by definition in the same
+        lane and strictly ordered along it, no lateral displacement test is
+        needed.  (The old test also mis-rejected cars ahead around sharp turn
+        arcs, where curvature pushes the leader sideways relative to the
+        follower's heading.)
         """
         seg = self.route.current
         my_dist = self.dist_along
-        dx, dy = self.direction
-        my_x, my_y = self.world_pos
+        index = network.seg_index
 
-        best_gap = float('inf')
-        best_car: Car | None = None
-
-        # --- Same segment ---
-        for other in all_cars:
-            if other is self:
-                continue
-            if other.route.finished or other.route.current is not seg:
-                continue
-            ahead = other.dist_along - my_dist
-            if ahead <= 0:
-                continue
-            # Lateral check: perpendicular component of offset vector.
-            ox, oy = other.world_pos
-            lateral = abs(-(oy - my_y) * dx + (ox - my_x) * dy)
-            if lateral > _LANE_HALF_W:
-                continue
-            gap = ahead - 2 * self.RADIUS
-            if gap < best_gap:
-                best_gap = gap
-                best_car = other
+        # --- Same segment: first car strictly ahead of us ---
+        entry = index.get(id(seg))
+        if entry is not None:
+            dists, cars = entry
+            i = bisect_right(dists, my_dist)
+            while i < len(cars):
+                other = cars[i]
+                if other is not self:
+                    return (other, other.dist_along - my_dist - 2 * self.RADIUS)
+                i += 1
 
         # --- Cross-boundary lookahead into the next segment ---
-        dist_to_end = seg.length_px - my_dist
         next_idx = self.route.idx + 1
         if next_idx < len(self.route.segments):
             next_seg = self.route.segments[next_idx]
-            for other in all_cars:
-                if other is self:
-                    continue
-                if other.route.finished or other.route.current is not next_seg:
-                    continue
-                if other.dist_along > _LOOKAHEAD_PX:
-                    continue   # too far into next segment to affect us yet
-                gap = dist_to_end + other.dist_along - 2 * self.RADIUS
-                if gap < best_gap:
-                    best_gap = gap
-                    best_car = other
+            entry = index.get(id(next_seg))
+            if entry is not None:
+                dists, cars = entry
+                # Nearest car on the next segment is the one with the
+                # smallest dist_along — i.e. the head of the sorted list.
+                for other in cars:
+                    if other is self:
+                        continue
+                    if other.dist_along > _LOOKAHEAD_PX:
+                        break   # sorted: everything beyond is further still
+                    dist_to_end = seg.length_px - my_dist
+                    return (other,
+                            dist_to_end + other.dist_along - 2 * self.RADIUS)
 
-        return (best_car, best_gap)
+        return (None, float('inf'))
 
     def _signal_gap(self) -> float:
-        """Return distance to a red/yellow stop line on the current segment.
+        """Distance to the next red/yellow stop line this car must respect.
 
         Both RED and YELLOW are treated as 'must stop' targets so that IDM
         can decide whether the car can physically stop in time (it will run
         the light at high speed / short gap — just like real traffic).
         Only GREEN returns inf (no braking needed).
+
+        Two stop lines matter, not one:
+
+        1. The stop line on the current segment.
+        2. A stop line sitting at the *start of the next segment* — which is
+           how a protected left-turn arc is signalled.  A car turning left on
+           a protected phase must hold at the approach stop line while the
+           through movement it shares that approach with runs green, so the
+           relevant signal is the one governing the segment it is about to
+           enter, not the one it is on.
         """
+        best = float('inf')
+
         seg = self.route.current
-        if seg.stop_line_dist is None or seg.signal_group is None:
+        if seg.stop_line_dist is not None and seg.signal_group is not None:
+            if seg.signal_group.state != 'GREEN':
+                gap = seg.stop_line_dist - self.dist_along
+                # Only brake if we haven't already crossed the stop line.
+                if gap > -self.RADIUS:
+                    best = gap
+
+        next_idx = self.route.idx + 1
+        if next_idx < len(self.route.segments):
+            nxt = self.route.segments[next_idx]
+            if (nxt.stop_line_dist is not None
+                    and nxt.stop_line_dist <= 0.0
+                    and nxt.signal_group is not None
+                    and nxt.signal_group.state != 'GREEN'):
+                best = min(best, seg.length_px - self.dist_along)
+
+        return best
+
+    def _incident_gap(self) -> float:
+        """Stop before entering a segment that is blocked by an incident.
+
+        A blocked lane is a wall.  Everything upstream of it has to queue,
+        and that queue propagates back through junctions that are themselves
+        working perfectly — which is the whole point of being able to create
+        one.
+        """
+        next_idx = self.route.idx + 1
+        if next_idx < len(self.route.segments):
+            if getattr(self.route.segments[next_idx], 'blocked', False):
+                return self.route.current.length_px - self.dist_along
+        return float('inf')
+
+    # A car will hold at the stop line for at most this long before entering
+    # anyway.  See _keep_clear_gap for why an escape valve is required and
+    # not merely realistic.
+    KEEP_CLEAR_MAX_HOLD: float = 10.0
+
+    def _keep_clear_gap(self, network) -> float:
+        """Hold at the stop line unless there is room on the far side.
+
+        Without this rule a car will drive into an intersection box it cannot
+        clear and sit there through the cross street's green.  Do that on all
+        four approaches at once and the junction jams with every individual
+        driver having behaved reasonably.
+
+        Whether the rule *helps* is an empirical question, and on this network
+        the answer is "barely, if at all": measured on the dense-grid scenario
+        it costs a few percent of throughput rather than saving any.  It is
+        kept as a toggle precisely because that is worth being able to find
+        out, rather than asserted as an improvement.
+
+        Two details stop the cure being worse than the disease:
+
+        *The exit must be genuinely jammed, not merely occupied.*  A leader
+        20 px onto the exit and accelerating away will be gone by the time we
+        arrive; only a stopped one is an obstruction.
+
+        *The hold expires.*  An unconditional hold creates its own deadlock,
+        and this was observed rather than theorised: a left-turner waiting in
+        the box for a gap in oncoming traffic, while the oncoming traffic
+        that would release it sat at its own stop line under keep-clear.
+        Each driver was individually correct and the cycle never broke.  A
+        bounded hold makes a circular wait impossible — someone always moves
+        eventually — and matches what drivers actually do, which is edge
+        forward once waiting stops looking productive.
+        """
+        if not getattr(network, 'keep_box_clear', False):
+            self._hold_time = 0.0
             return float('inf')
-        if seg.signal_group.state == 'GREEN':
+
+        seg = self.route.current
+        # Only applies while approaching a signalised stop line.
+        if seg.stop_line_dist is None:
+            self._hold_time = 0.0
             return float('inf')
-        gap = seg.stop_line_dist - self.dist_along
-        # Only brake if we haven't already crossed the stop line.
-        return gap if gap > -self.RADIUS else float('inf')
+        gap_to_line = seg.stop_line_dist - self.dist_along
+        if gap_to_line < -self.RADIUS:
+            return float('inf')      # already committed; too late to stop
+
+        if self._hold_time >= self.KEEP_CLEAR_MAX_HOLD:
+            return float('inf')      # waited long enough; go
+
+        # Route shape through a junction is [approach, box_arc, departure].
+        exit_idx = self.route.idx + 2
+        if exit_idx >= len(self.route.segments):
+            return float('inf')
+        exit_seg = self.route.segments[exit_idx]
+
+        entry = network.seg_index.get(id(exit_seg))
+        if not entry:
+            return float('inf')
+        dists, cars = entry
+        # Room for one vehicle plus its minimum gap at the head of the exit,
+        # and that vehicle must actually be stuck rather than pulling away.
+        needed = 2 * self.RADIUS + self.MIN_GAP
+        if dists[0] < needed and cars[0].speed < self.STOPPED_SPEED * 2:
+            return gap_to_line
+        return float('inf')
 
     def _conflict_gap(self) -> float:
         """Return 0 if any upcoming conflict zone on this segment is blocked,
@@ -257,7 +387,7 @@ class Car:
     # Update
     # ------------------------------------------------------------------
 
-    def update(self, dt: float, all_cars: list[Car]) -> bool:
+    def update(self, dt: float, network) -> bool:
         """Advance the car by *dt* seconds.
 
         Returns True if the car has exited the network (caller removes it).
@@ -281,9 +411,11 @@ class Car:
                     self.route.segments.extend(extra)
 
         # --- Determine effective gap and lead speed ---
-        car_blocker, car_gap = self._scan_ahead(all_cars)
+        car_blocker, car_gap = self._scan_ahead(network)
         sig_gap               = self._signal_gap()
         cfl_gap               = self._conflict_gap()
+        inc_gap               = self._incident_gap()
+        keep_gap              = self._keep_clear_gap(network)
 
         eff_gap    = float('inf')
         lead_speed = 0.0
@@ -291,24 +423,36 @@ class Car:
         if car_gap < eff_gap:
             eff_gap    = car_gap
             lead_speed = car_blocker.speed
-            self.blocker = car_blocker
-            self.state   = 'WAITING_CAR'
+            self.blocker    = car_blocker
+            self.constraint = 'CAR'
 
         if sig_gap < eff_gap:
             eff_gap    = sig_gap
             lead_speed = 0.0
-            self.blocker = 'SIGNAL'
-            self.state   = 'WAITING_LIGHT'
+            self.blocker    = 'SIGNAL'
+            self.constraint = 'SIGNAL'
 
         if cfl_gap < eff_gap:
             eff_gap    = cfl_gap
             lead_speed = 0.0
-            self.blocker = 'CONFLICT'
-            self.state   = 'WAITING_CONFLICT'
+            self.blocker    = 'CONFLICT'
+            self.constraint = 'CONFLICT'
+
+        if keep_gap < eff_gap:
+            eff_gap    = keep_gap
+            lead_speed = 0.0
+            self.blocker    = 'KEEP_CLEAR'
+            self.constraint = 'KEEP_CLEAR'
+
+        if inc_gap < eff_gap:
+            eff_gap    = inc_gap
+            lead_speed = 0.0
+            self.blocker    = 'INCIDENT'
+            self.constraint = 'INCIDENT'
 
         if eff_gap == float('inf'):
-            self.blocker = None
-            self.state   = 'MOVING'
+            self.blocker    = None
+            self.constraint = 'NONE'
 
         # --- Acceleration ---
         if eff_gap == float('inf'):
@@ -318,10 +462,29 @@ class Car:
 
         self.speed = max(0.0, min(self.max_speed, self.speed + acc * dt))
 
+        # --- Motion classification (independent of what constrains us) ---
+        if self.speed < self.STOPPED_SPEED:
+            self.motion = 'STOPPED'
+        elif self.speed < self.SLOW_FRACTION * self.max_speed:
+            self.motion = 'SLOW'
+        else:
+            self.motion = 'FREE'
+
+        # Track how long the keep-clear rule has been holding us, so the
+        # hold can expire rather than persist into a circular wait.
+        if self.constraint == 'KEEP_CLEAR':
+            self._hold_time += dt
+        elif self.motion != 'STOPPED':
+            self._hold_time = 0.0
+
         if self.speed < 1.0:
             self.wait_time += dt
-        if self.state == 'WAITING_LIGHT':
-            self.light_wait_time += dt
+        if self.motion == 'STOPPED':
+            self.stopped_time += dt
+            # Light wait now means "actually held at a red", not merely
+            # "approaching one" — the old test counted cars still cruising.
+            if self.constraint == 'SIGNAL':
+                self.light_wait_time += dt
 
         # --- Register in conflict zones (for Stage 3 occupancy checks) ---
         wx, wy = self.world_pos
@@ -349,4 +512,4 @@ class Car:
     def __repr__(self) -> str:
         return (f'Car(id={self.car_id}, seg={self.route.current.seg_id!r}, '
                 f'dist={self.dist_along:.0f}, speed={self.speed:.1f}, '
-                f'state={self.state})')
+                f'{self.motion}/{self.constraint})')

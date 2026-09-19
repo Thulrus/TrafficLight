@@ -1,68 +1,176 @@
-import pygame
-from const import DARK_GRAY, GRAY, WIDTH, HEIGHT, SIM_WIDTH, ROAD_WIDTH, LIGHT_RADIUS, INTERSECTION_SIZE, LINE_COLOR
+"""world.py — One place that turns settings into a running simulation.
+
+The interactive app, the batch experiment runner and the A/B comparison all
+need to build a network from the same description.  Before this existed they
+would have each grown their own copy of the setup code and drifted apart,
+which is fatal for a tool whose whole purpose is comparing runs: two runs are
+only comparable if they were built the same way.
+
+``Settings`` is that description.  ``build_world`` is the only thing that
+turns one into a Network.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field, replace, asdict
+
+import capacity
+from network import Network
+from grid_builder import GridBuilder
+from metrics import Recorder
+import scenarios
 
 
-INTERSECTION_BOX = pygame.Rect(WIDTH // 2 - (INTERSECTION_SIZE // 2) + 20,
-                               HEIGHT // 2 - (INTERSECTION_SIZE // 2) + 20,
-                               INTERSECTION_SIZE, INTERSECTION_SIZE)
-ARRIVED_BOX = pygame.Rect(WIDTH // 2 - (INTERSECTION_SIZE // 2) + 40,
-                          HEIGHT // 2 - (INTERSECTION_SIZE // 2) + 40,
-                          INTERSECTION_SIZE - 40, INTERSECTION_SIZE - 40)
-WORLD_BOX = pygame.Rect(0, 0, WIDTH, HEIGHT)
+@dataclass
+class Settings:
+    """Everything needed to reproduce a run exactly."""
 
-def draw_roads(screen, center_x=None, center_y=None):
-    """Draw the roads and intersection."""
-    # Fill only the simulation viewport so the control panel area is untouched.
-    pygame.draw.rect(screen, DARK_GRAY, (0, 0, SIM_WIDTH, HEIGHT))
-    if center_x is None:
-        center_x = WIDTH // 2
-    if center_y is None:
-        center_y = HEIGHT // 2
-    pygame.draw.rect(screen, GRAY,
-                     (center_x - ROAD_WIDTH // 2, 0, ROAD_WIDTH, HEIGHT))
-    pygame.draw.rect(screen, GRAY,
-                     (0, center_y - ROAD_WIDTH // 2, WIDTH, ROAD_WIDTH))
-    line_width = 3
-    # Draw lines on the road
-    pygame.draw.rect(screen, LINE_COLOR,
-                     (center_x - line_width // 2, 0, line_width, HEIGHT))
-    pygame.draw.rect(screen, LINE_COLOR,
-                     (0, center_y - line_width // 2, WIDTH, line_width))
+    cols: int = 2
+    rows: int = 2
+    spacing: float = 380.0
+    scheme: str = 'fixed'
+    phasing: str = 'permissive'
+    ns_lanes: int = 1
+    ew_lanes: int = 1
 
-    pygame.draw.rect(screen, LINE_COLOR,
-                     (center_x - ROAD_WIDTH // 2, center_y - ROAD_WIDTH // 2,
-                      ROAD_WIDTH, ROAD_WIDTH))
-    pygame.draw.rect(
-        screen, GRAY,
-        (center_x - ROAD_WIDTH // 2 + line_width, center_y - ROAD_WIDTH // 2 +
-         line_width, ROAD_WIDTH - line_width * 2, ROAD_WIDTH - line_width * 2))
+    green_time: float = 18.0
+    yellow_time: float = 3.0
+    clearance: float = 1.5
+    min_green: float = 5.0
+    max_green: float = 30.0
+    gap_time: float = 3.0
+    kappa: float = 5.0
+    saturation: float = 15.0
+
+    # Offered demand as a fraction of estimated network capacity.  Expressing
+    # it this way — rather than as raw cars/second — is what makes the knee
+    # findable: 0.9 means "nearly at capacity" on any grid size, any timing.
+    load: float = 0.65
+
+    wave_speed: float = 80.0
+    keep_box_clear: bool = True
+    seed: int = 1
+    scenario: str = 'free_flow'
+
+    edge_multipliers: dict = field(default_factory=dict)
+    exit_weights: dict | None = None
+
+    def copy(self, **changes) -> 'Settings':
+        return replace(self, **changes)
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+    @property
+    def n_spawners(self) -> int:
+        """Entry points a grid of this shape will have."""
+        return 2 * self.rows * self.ew_lanes + 2 * self.cols * self.ns_lanes
+
+    @property
+    def estimated_capacity(self) -> float:
+        """Cars/second this network is expected to be able to serve."""
+        n_phases = 4 if self.phasing == 'protected_left' else 2
+        return capacity.estimate_capacity(
+            self.n_spawners, green_time=self.green_time,
+            yellow_time=self.yellow_time, clearance=self.clearance,
+            n_phases=n_phases)
+
+    @property
+    def spawn_rate(self) -> float:
+        """Cars/second for each individual spawner at the current load."""
+        if self.n_spawners <= 0:
+            return 0.0
+        return self.load * self.estimated_capacity / self.n_spawners
+
+    @classmethod
+    def from_scenario(cls, key: str) -> 'Settings':
+        sc = scenarios.get(key)
+        return cls(
+            cols=sc.cols, rows=sc.rows, spacing=sc.spacing,
+            scheme=sc.scheme, load=sc.load, green_time=sc.green_time,
+            ns_lanes=sc.ns_lanes, ew_lanes=sc.ew_lanes,
+            wave_speed=sc.wave_speed, scenario=sc.key,
+            edge_multipliers=dict(sc.edge_multipliers),
+            exit_weights=dict(sc.exit_weights) if sc.exit_weights else None,
+        )
 
 
-def draw_traffic_lights(screen, traffic_lights, center_x=None, center_y=None, camera=None):
-    """Draw the traffic lights at their respective positions."""
-    offset = 80
-    if center_x is None:
-        center_x = WIDTH // 2
-    if center_y is None:
-        center_y = HEIGHT // 2
+def build_world(settings: Settings) -> tuple[Network, list, list, Recorder]:
+    """Construct a network from *settings*.
 
-    # Build light positions in world space, then optionally transform.
-    light_positions = {
-        "N_straight": (center_x - 70, center_y - offset),
-        "N_left":     (center_x - 30, center_y - offset),
-        "S_straight": (center_x + 70, center_y + offset),
-        "S_left":     (center_x + 30, center_y + offset),
-        "E_straight": (center_x + offset, center_y - 70),
-        "E_left":     (center_x + offset, center_y - 30),
-        "W_straight": (center_x - offset, center_y + 70),
-        "W_left":     (center_x - offset, center_y + 30),
-    }
+    Returns (network, grid, spawners, recorder).  The RNG is seeded here so
+    that two runs with the same Settings are identical — without that, an A/B
+    comparison is measuring seed noise as much as the change being tested.
+    """
+    random.seed(settings.seed)
 
-    radius = max(1, int(camera.scale(LIGHT_RADIUS))) if camera else LIGHT_RADIUS
+    net = Network()
+    net.keep_box_clear = settings.keep_box_clear
 
-    for key, (wx, wy) in light_positions.items():
-        if camera:
-            sx, sy = camera.world_to_screen(wx, wy)
-        else:
-            sx, sy = wx, wy
-        pygame.draw.circle(screen, traffic_lights[key], (sx, sy), radius)
+    builder = GridBuilder(
+        cols=settings.cols, rows=settings.rows,
+        spacing=settings.spacing, box_half=35.0,
+        green_time=settings.green_time,
+        yellow_time=settings.yellow_time,
+        clearance=settings.clearance,
+        scheme=settings.scheme,
+        min_green=settings.min_green,
+        max_green=settings.max_green,
+        gap_time=settings.gap_time,
+        ns_lanes=settings.ns_lanes,
+        ew_lanes=settings.ew_lanes,
+        phasing=settings.phasing,
+    )
+    grid, spawners = builder.build(
+        net,
+        origin_x=settings.spacing / 2,
+        origin_y=settings.spacing / 2,
+        spawn_rate=settings.spawn_rate,
+        wave_speed=settings.wave_speed,
+    )
+
+    sc = scenarios.get(settings.scenario)
+    if settings.edge_multipliers:
+        sc_tmp = scenarios.Scenario(key='_', name='_', question='',
+                                    edge_multipliers=settings.edge_multipliers)
+        sc_tmp.apply_edges(spawners)
+    if settings.exit_weights:
+        for col in grid:
+            for inter in col:
+                inter.exit_weights.update(settings.exit_weights)
+
+    for inter in net.intersections.values():
+        inter.phase_manager.kappa = settings.kappa
+        inter.phase_manager.saturation = settings.saturation
+
+    recorder = Recorder()
+    recorder.bind(net, corridor=main_corridor(grid),
+                  corridor_label=corridor_label(grid))
+    return net, grid, spawners, recorder
+
+
+def main_corridor(grid: list) -> list:
+    """Ordered segments along the middle west-to-east corridor.
+
+    This is the corridor the space-time diagram watches by default.  A
+    west-to-east run through the middle row is where a green wave, if there
+    is one, will be most visible.
+    """
+    if not grid or not grid[0]:
+        return []
+    row = len(grid[0]) // 2
+    segs: list = []
+    for c, col in enumerate(grid):
+        inter = col[row]
+        segs.append(inter.w_approaches[0])
+        segs.append(inter.w_straights[0])
+        segs.append(inter.e_departs[0])
+    return segs
+
+
+def corridor_label(grid: list) -> str:
+    if not grid or not grid[0]:
+        return ''
+    row = len(grid[0]) // 2
+    return f'row {row} · westbound→eastbound · {len(grid)} junctions'

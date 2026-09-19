@@ -75,6 +75,7 @@ class PhaseManager:
         kappa: float          = 5.0,    # sotl: min red-queue size before switch
         saturation: float     = 15.0,   # demand_responsive: cars = full demand
         departure_segs: list | None = None,  # max_pressure per-phase depart lists
+        offset: float         = 0.0,    # coordination offset, seconds
     ):
         if not phases:
             raise ValueError("PhaseManager needs at least one phase")
@@ -95,11 +96,14 @@ class PhaseManager:
         self._phase_idx: int   = 0
         self._sub_state: str   = 'GREEN'   # 'GREEN' | 'YELLOW' | 'CLEARANCE'
         self._timer: float     = 0.0
+        self._offset: float    = 0.0
         self._gap_timer: float = 0.0       # time since last detector hit
         self._dr_green: float  = green_time  # demand_responsive computed green
 
         # Apply the initial phase immediately.
         self._apply_phase(0)
+        if offset:
+            self.offset = offset
 
     # ------------------------------------------------------------------
     # State-transition helpers
@@ -234,6 +238,54 @@ class PhaseManager:
     # ------------------------------------------------------------------
     # Public interface
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Coordination offset
+    # ------------------------------------------------------------------
+
+    @property
+    def cycle_length(self) -> float:
+        """Nominal seconds for one full pass through every phase."""
+        return len(self.phases) * (self.green_time + self.yellow_time
+                                   + self.clearance_time)
+
+    @property
+    def offset(self) -> float:
+        """Phase offset relative to a notional network-wide clock.
+
+        Offsets are what couple neighbouring intersections into one system
+        rather than a row of independent ones.  Getting them right is what
+        creates a green wave; getting them wrong can be worse than no
+        coordination at all.  Adjustable live, because the interesting thing
+        is sweeping it and watching the corridor respond.
+        """
+        return self._offset
+
+    @offset.setter
+    def offset(self, value: float) -> None:
+        cycle = self.cycle_length
+        if cycle <= 0.0:
+            self._offset = 0.0
+            return
+        value = value % cycle
+        delta = value - self._offset
+        self._offset = value
+        # Shift the running clock so the change takes effect immediately
+        # rather than at the top of the next cycle.
+        self._advance_clock(delta)
+
+    def _advance_clock(self, seconds: float) -> None:
+        """Fast-forward (or rewind) the phase clock by *seconds*."""
+        if seconds == 0.0:
+            return
+        if seconds < 0.0:
+            seconds += self.cycle_length
+        # Step in small increments so every sub-state transition still fires.
+        step = 0.25
+        remaining = seconds
+        while remaining > 0.0:
+            self.update(min(step, remaining))
+            remaining -= step
 
     def update(self, dt: float) -> None:
         """Advance the phase clock by *dt* seconds."""

@@ -1,217 +1,120 @@
-# Traffic Simulation v2 — Architecture & Progress
+# Traffic Control Laboratory — architecture & status
 
-## Status Legend
-- ✅ Complete
-- 🔄 In Progress
-- ⬜ Not Started
+## Where this stands
 
----
+The v2 lane-graph simulation is complete and instrumented. The work since
+then turned a correct simulation into a usable instrument: the engine already
+produced interesting dynamics, but nothing in the application could reveal
+them.
 
-## Architecture Overview
-
-The v2 system replaces queue-based car logic with a **lane graph**: a directed
-graph of `LaneSegment` objects that all cars travel along. Blocking detection
-is fully spatial rather than by list-index, so cars from any direction can
-correctly yield to each other.
-
-### Module Map
-
-| File | Purpose | Stage | Status |
-|---|---|---|---|
-| `network.py` | LaneSegment, ConflictZone, SignalGroup, Network | 1 | ✅ |
-| `car2.py` | Route, Car, IDM-lite following model | 1 | ✅ |
-| `spawner.py` | Per-entry-point car generation with individual controls | 1 | ✅ |
-| `renderer.py` | Dot-on-line drawing, camera-aware | 1 | ✅ |
-| `stage1_sim.py` | Stage 1 entry point (single road, no signals) | 1 | ✅ |
-| `intersection2.py` | Intersection owning signal groups + phase manager | 2 | ✅ |
-| `phases2.py` | PhaseManager with pluggable timing schemes | 2 | ✅ |
-| `stage2_sim.py` | Stage 2 entry point (intersection + signals) | 2 | ✅ |
-| `grid_builder.py` | Constructs Network from grid params | 4 | ✅ |
-| `ui2.py` | Full control panel with per-spawner widgets | 7 | ⬜ |
-| `main.py` | Final combined entry point | 4 | ✅ |
-| `intersection2.py` | Turn paths + ConflictZones (Stage 3) | 3 | ✅ |
-| `phases2.py` | PhaseManager (Stage 2) | 2 | ✅ |
-| `stage3_sim.py` | Stage 3 entry point | 3 | ✅ |
-
----
-
-## Core Data Structures
-
-### LaneSegment
-A directed polyline (list of waypoints) on the road network.  All car
-positions, signal stop lines, conflict zone registrations, and routing
-connections are expressed in terms of segments.
-
-```
-LaneSegment
-  seg_id            : str
-  waypoints         : List[(x, y)]
-  length_px         : float              # computed from waypoints
-  stop_line_dist    : float | None       # dist along seg where cars halt for red
-  successors        : List[LaneSegment]  # where a car can continue
-  signal_group      : SignalGroup | None
-  conflict_zones    : List[ConflictZone] # zones this seg passes through
-
-  pos_at(dist)      → (x, y)            # interpolate position along polyline
-  direction_at(dist)→ (dx, dy)          # unit direction vector at dist
-```
-
-### Car & Route
-A `Route` is an ordered list of `LaneSegment`s from spawn to exit.  A `Car`
-stores its position as `(route.current_segment, dist_along)` — one float
-locates it precisely anywhere on the network.
-
-Cars use an **IDM-lite** following model:
-- Free road: accelerate toward `max_speed` proportional to `(1 - (v/v0)⁴)`
-- Following: decelerate based on gap and relative speed
-- Stop line: treated as a stationary lead vehicle at zero speed
-
-Each car tracks `state` (MOVING / WAITING_CAR / WAITING_LIGHT /
-WAITING_CONFLICT) and `blocker` (what is stopping it), enabling rich stats.
-
-### SignalGroup
-Controls the state (RED / YELLOW / GREEN) of one or more stop lines
-simultaneously.  Each `LaneSegment` has at most one `SignalGroup`.
-
-### ConflictZone
-A small circular area where two or more paths physically cross.  A car may
-only enter if no other car currently occupies the zone, eliminating
-perpendicular pass-through bugs without any direction-specific logic.
-
-### Network
-Top-level container: `segments`, `signal_groups`, `conflict_zones`,
-`intersections`, `spawners`, and a single flat **`cars` list** (ALL cars from
-ALL intersections).  The flat list is what enables cross-path blocking.
-
----
-
-## Per-Spawner Controls
-
-Every `Spawner` has independently adjustable parameters accessible from the
-UI by clicking the spawner's entry dot:
-
-| Parameter | Type | Description |
-|---|---|---|
-| `spawns_per_second` | float | Base arrival rate (e.g. 0.5 = one car every 2 s) |
-| `rate_multiplier` | float | **Per-spawner** UI slider; lets one entry be a busy street while others are quiet |
-| `global_multiplier` | float | Linked to the global density slider; scales all spawners equally |
-| `straight_fraction` | float 0–1 | Share of cars going straight |
-| `left_fraction` | float 0–1 | Share turning left; right = 1 − straight − left |
-| `route_weights` | dict[seg_id → float] | Weighted distribution over destination exits (O-D demand matrix, Stage 4+) |
-
-**Effective rate** = `spawns_per_second × rate_multiplier × global_multiplier`
-
-This allows simulating scenarios like:
-- Light background traffic everywhere + one high-demand on-ramp
-- Unbalanced directional flow (N→S heavy, E→W light)
-- Rush-hour peaks by ramping `rate_multiplier` over time
-
----
-
-## Implementation Stages
-
-### Stage 1 — Lane graph + straight-through cars, no signals ✅ *COMPLETE*
-**Goal:** Prove that IDM-lite produces natural stop-and-go queuing on a single
-road segment.  No intersections, no turns, no signals.
-
-- [x] `LaneSegment` with polyline geometry and `pos_at` / `direction_at`
-- [x] `Route` + `Car` with IDM-lite acceleration
-- [x] `_scan_ahead` spatial forward blocker detection
-- [x] `Spawner` with per-spawner rate / multiplier controls
-- [x] `renderer.py` dot-on-line drawing
-- [x] `stage1_sim.py` runnable demo with pan/zoom camera
-- [x] Headless smoke test (cars queue naturally, no overlaps)
-
----
-
-### Stage 2 — Intersections + signal groups, straight traffic only ✅ *COMPLETE*
-**Goal:** Add a signalised intersection.  Cars stop at red stop lines and
-proceed on green.  No turns yet.
-
-- [x] `SignalGroup` RED/YELLOW/GREEN state control
-- [x] Stop-line distance on approach segments; `_signal_gap()` in `Car` (brakes on RED+YELLOW)
-- [x] `Intersection2` class owning approaches, departures, signal groups
-- [x] `PhaseManager` — fixed-time cycling (GREEN → YELLOW → ALL-RED → next GREEN)
-- [x] Clearance interval (all-red between phases)
-- [x] Multi-segment routes (approach → departure, straight through); `Spawner.departure`
-- [x] Cross-segment lookahead in `_scan_ahead` (prevents rear-end at segment boundary)
-- [x] `Network.update` ticks intersection phase managers automatically
-- [x] Headless smoke test: 0 red-light crossings, 0 overlaps, cars exit, avg wait > 0
-
----
-
-### Stage 3 — Turn paths + conflict zones ✅ *COMPLETE*
-**Goal:** Cars make left and right turns inside intersections.
-
-- [x] Left/right turn `LaneSegment` arcs (3-pt polyline in each box quadrant)
-- [x] `occupancy_zones` on `LaneSegment` for asymmetric priority
-- [x] `ConflictZone` registration: left turn blocks on oncoming straight
-- [x] `WAITING_CONFLICT` state and `blocker` tracking in `Car`
-- [x] `route_templates` on `Spawner` for weighted random turn selection
-- [x] `iter_spawner_templates()` on `Intersection2`
-- [x] `Network.update` clears conflict zones each tick (via `add_conflict_zone`)
-- [x] Headless smoke test: 0 violations, 0 overlaps, all turn types exercised
-
----
-
-### Stage 4 — Grid builder + multi-intersection routing ✅ *COMPLETE*
-**Goal:** Build a configurable M×N grid from parameters.  Cars route across
-multiple intersections with a green-wave stagger.
-
-- [x] `GridBuilder` constructs approach/departure/turn segments per node
-- [x] Straight-through multi-hop route templates (3 segs/inter × n_inters)
-- [x] Green-wave offset: `timer[c] = (cols-1-c) × (spacing/wave_speed)`
-- [x] `main.py` 2×2 grid entry point with per-intersection HUD
-- [x] Headless smoke: conservation ✓ overlaps 0 ✓ stop-line 0 ✓ multi-hop ✓
-
----
-
-### Stage 5 — Adaptive + actuated signals ✅ *COMPLETE*
-- [x] Adaptive: extend green toward max-wait direction; min/max green enforced
-- [x] Actuated: gap-out timer; loop detector within 80 px of stop line
-- [x] Per-intersection `scheme` param: `'fixed'` | `'adaptive'` | `'actuated'`
-- [x] Runtime toggle in `main.py` (A key cycles scheme, rebuilds grid)
-- [x] Headless smoke: all-scheme conservation ✓ overlaps 0 ✓ violations 0 ✓ variable green ✓
-
----
-
-### Stage 6 — Multi-lane roads *(NOT STARTED)*
-- [ ] Parallel `LaneSegment`s for same physical road (2-lane-per-direction)
-- [ ] `GridBuilder` `lanes_per_road` parameter
-- [ ] Cars assigned a lane at spawn, keep it for full trip
-- [ ] Signal groups control all lanes of a direction simultaneously
-
----
-
-### Stage 7 — Polish & stretch goals *(NOT STARTED)*
-- [ ] Congestion heat map (segment occupancy → colour overlay)
-- [ ] Per-spawner statistics panel (avg wait, throughput, queue length)
-- [ ] CSV export of per-intersection stats
-- [ ] Variable intersection types in one grid (T-junction, roundabout)
-- [ ] Click-any-car inspector (shows route, state, blocker, wait time)
-
----
-
-## Graphics Conventions (v2)
-
-| Element | Rendering |
+| Area | Status |
 |---|---|
-| Lane segment | Thin polyline in direction-coded colour (N/S = teal, E/W = gold) |
-| Stop line | Short perpendicular tick; colour matches signal group state |
-| Signal group indicator | Small filled circle near stop line (RED / YELLOW / GREEN) |
-| Car — MOVING | Light green circle + direction nub |
-| Car — WAITING_CAR | Yellow circle |
-| Car — WAITING_LIGHT | Orange circle |
-| Car — WAITING_CONFLICT | Light blue circle |
-| Conflict zone | Faint grey circle (debug overlay, toggle with D key) |
-| Selected car | Highlighted ring + tooltip in side panel |
+| Lane graph, IDM-lite car following, turns, conflict zones | ✅ |
+| Grid builder, multi-hop stochastic routing | ✅ |
+| Six signal-control schemes | ✅ |
+| Spatial index (per-segment, bisect lookup) | ✅ |
+| Capacity model + demand-as-fraction-of-capacity | ✅ |
+| Split `constraint` / `motion` state taxonomy | ✅ |
+| Congestion heatmap, roads, oriented vehicles, signal heads | ✅ |
+| Time series, fundamental diagram, space-time, per-junction queues | ✅ |
+| Scenario presets with questions | ✅ |
+| Headless experiment runner, replication, sweeps, CSV | ✅ |
+| Run history + in-app A/B across schemes | ✅ |
+| Live coordination offsets (green wave) | ✅ |
+| Protected left-turn phasing (4-phase) | ✅ |
+| Incidents (block a lane, traffic reroutes) | ✅ |
+| Keep-box-clear rule (toggle) | ✅ |
+| Tabbed UI, fixed-timestep loop | ✅ |
+| Test suite (physical invariants) | ✅ |
+| Multi-lane roads | partial — lanes exist; no lane changing |
+| Roundabouts / T-junctions | ⬜ |
 
----
+## What was measured
 
-## Old System (v1) Files — Kept for Reference
+Numbers below are from `experiment.py`; all are reproducible.
 
-The following files were the v1 implementation and are no longer run:
-`car.py`, `intersection.py`, `world.py`, `world_grid.py`, `road.py`,
-`phases.py`, `simulation.py`.  They will be removed once Stage 4 is complete.
+**Performance.** The old forward scan was O(N²) — 91% of runtime, capping a
+4×4 grid at 89 ticks/s. A per-segment spatial index made it 6–15× faster
+(2×2: 486 → 2985 ticks/s; 4×4: 89 → 1304), which is what makes 6×6 grids and
+batch sweeps practical.
 
-`camera.py`, `const.py`, and `ui.py` are reused by v2.
+**Capacity.** `capacity.py` estimates network capacity analytically. Measured
+against a demand sweep (3 seeds × 300 s), throughput tracks offered demand
+almost exactly to a load of 1.1 and saturates at ~117 cars/min thereafter;
+delay is flat at ~12 s to load 1.1, then 18 → 23 → 33 → 40 s. The knee sits
+at ~1.15, so the demand axis is honest to roughly 15%.
+
+**No control scheme wins everywhere.** Average delay, 3 seeds × 240 s:
+
+| Scheme | Balanced | Asymmetric |
+|---|---|---|
+| fixed | 12.4 | 53.2 |
+| adaptive | 8.6 | **39.1** |
+| actuated | 13.0 | 42.2 |
+| max_pressure | **8.5** | 41.3 |
+| sotl | 11.4 | 43.9 |
+| demand_responsive | 19.0 | 58.3 |
+
+The ranking flips. Under asymmetric demand `actuated`/`sotl` carry 21% more
+traffic (87.7 vs 72.5 cars/min) at half the unmet demand.
+
+**Green waves are conditional.** Offsets only pay when travel time between
+junctions is a large share of the cycle: at 6% of cycle the spread across
+wave speeds is 4% (noise); at 26% a tuned wave more than halves delay
+(12.6 s vs 26.7 s synced).
+
+**Keep-box-clear does not help here.** The rule costs a few percent of
+throughput on the dense-grid scenario rather than saving any — and an
+unconditional version of it *caused* a hard deadlock, by holding back the
+very cars whose movement would have released a left-turner waiting in the
+box. It now has a bounded hold, and remains a toggle because finding this
+out is more valuable than the rule.
+
+## Module map
+
+| File | Purpose |
+|---|---|
+| `network.py` | `LaneSegment`, `SignalGroup`, `ConflictZone`, `Network`, spatial index |
+| `car2.py` | Car following, route following, signal/conflict/keep-clear/incident rules |
+| `phases2.py` | `PhaseManager`, six schemes, coordination offsets |
+| `intersection2.py` | Junction geometry, permissive and protected-left phasing |
+| `grid_builder.py` | M×N grid construction, stochastic multi-hop routing |
+| `spawner.py` | Per-entry demand, pending queue, unmet-demand accounting |
+| `capacity.py` | Analytic capacity model behind the demand axis |
+| `world.py` | `Settings` → seeded, reproducible world |
+| `metrics.py` | Time series, fundamental diagram, space-time, per-junction stats |
+| `charts.py` | Chart widgets, congestion ramp, categorical palette |
+| `renderer.py` | Roads, vehicles, signals, binned congestion heatmap |
+| `ui2.py` | Widget primitives and per-selection panels |
+| `ui_panels.py` | Tabbed panels (Run / Charts / Tune / Compare) |
+| `experiment.py` | Headless runner, replication, sweeps, CSV export |
+| `scenarios.py` | Named situations, each posing a question |
+| `main.py` | Application, fixed-timestep loop |
+| `tests/` | Physical invariants and instrumentation honesty |
+
+## Design notes worth keeping
+
+**Cars are located on a lane graph**, as `(segment, dist_along)`. Blocking is
+resolved through a per-segment index rebuilt each tick, so a car sees
+whatever is genuinely ahead regardless of which approach it came from. The
+old lateral-displacement filter was removed: within one segment every car is
+in the same lane by construction, and the filter mis-rejected leaders around
+sharp turn arcs.
+
+**`constraint` and `motion` are separate.** What limits a car and how it is
+actually moving are different facts; conflating them made free-flowing
+traffic render as "waiting" and dead-stopped cars render as "moving", and
+every statistic inherited the error.
+
+**Demand is a fraction of capacity**, not cars per second. This is what makes
+the knee findable rather than something you fall off.
+
+**Unmet demand is counted, not dropped.** When offered demand exceeds what
+the network can accept, that is a result to display.
+
+## Next
+
+- Lane changing (lanes exist but cars keep their lane for the whole trip)
+- Roundabouts and T-junctions in the same grid
+- Pedestrian phases
+- Save/load a configuration to disk

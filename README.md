@@ -1,0 +1,174 @@
+# Traffic Control Laboratory
+
+An interactive simulation of signalised road networks, built to make the
+dynamics of traffic control visible: how queues form and clear, how a network
+tips from free flow into congestion, and why no single signal-control strategy
+wins everywhere.
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+## What it is for
+
+Most traffic simulations show you traffic. This one is built to answer
+questions about traffic, so the instrumentation is the point:
+
+- **Demand is expressed as a fraction of network capacity**, not raw cars per
+  second. That makes the interesting regime findable — throughput tracks
+  demand almost exactly up to a load of 1.0 and saturates just above it, so
+  you can hunt for the knee instead of stumbling into a permanent jam.
+- **The road carries a congestion heatmap**, binned along each segment, so a
+  queue's growth and discharge is visible as movement rather than as a number.
+- **Every run is measurable and comparable.** Runs can be snapshotted, A/B
+  tested headlessly across control schemes on identical seeds, and exported.
+
+## The six control schemes
+
+| Scheme | Rule for ending green |
+|---|---|
+| `fixed` | after exactly `green_time` seconds |
+| `adaptive` | when the current phase empties, or the next has more demand |
+| `actuated` | when no vehicle has crossed the detector for `gap_time` |
+| `max_pressure` | when the next phase's queue-minus-backlog exceeds the current's |
+| `sotl` | gap-out, but only once the red queue has reached `kappa` |
+| `demand_responsive` | Webster's optimal cycle, resplit each cycle |
+
+**There is no overall winner, and the ranking flips with the demand pattern.**
+Measured on a 2×2 grid, 3 seeds × 240 s (`avg_delay`, seconds):
+
+| Scheme | Balanced demand | Asymmetric (EW 3× NS) |
+|---|---|---|
+| fixed | 12.4 | 53.2 |
+| adaptive | 8.6 | **39.1** |
+| actuated | 13.0 | 42.2 |
+| max_pressure | **8.5** | 41.3 |
+| sotl | 11.4 | 43.9 |
+| demand_responsive | 19.0 | 58.3 |
+
+Under asymmetric demand `actuated` and `sotl` move ~21% more traffic
+(87.7 vs 72.5 cars/min) and leave half as much demand unserved, while
+`adaptive` wins on delay. Webster's method — the one with the most theory
+behind it — is worst in both cases at these settings. Reproduce with:
+
+```bash
+python experiment.py --scenario scheme_shootout --seeds 3
+python experiment.py --scenario asymmetric      --seeds 3
+```
+
+## Scenarios
+
+Each preset poses a question whose answer is discoverable by running it:
+
+| Scenario | Question |
+|---|---|
+| Free flow | What does a network below capacity look like? |
+| The knee | Where exactly does free flow tip into congestion? |
+| Hysteresis loop | Cause a jam, remove the cause — does it retrace its path? |
+| Asymmetric demand | What does even green cost when demand is uneven? |
+| Green wave | When do signal offsets matter, and when are they noise? |
+| Gridlock risk | Can a network deadlock with every driver behaving correctly? |
+| Incident | How far upstream does one blocked lane reach? |
+| Scheme shootout | Is there a single best control strategy? |
+
+## Green waves are conditional
+
+Coordinating signal offsets along a corridor is famously valuable, but it is
+only valuable under a condition that is easy to miss. Measured on a 5-junction
+corridor (2 seeds × 240 s, delay in seconds):
+
+| Junction travel time as % of cycle | Best wave | Synced | Spread |
+|---|---|---|---|
+| 6% (340 px spacing, 18 s green) | 40.9 | 42.2 | **4%** — noise |
+| 17% (900 px, 18 s green) | 28.7 | 32.2 | 16% |
+| 26% (900 px, 10 s green) | **12.6** | 26.7 | **111%** |
+
+When green is a wide share of a short cycle and blocks are short, arriving at
+the "wrong" moment costs almost nothing and offsets do not pay. When travel
+time between junctions approaches the cycle length, a tuned wave more than
+halves delay. The `Green wave` scenario is set up in the third regime; shorten
+the spacing and the benefit disappears in front of you.
+
+## Reading the charts
+
+- **Throughput** — served vs offered, as a trailing-window rate. When the blue
+  line stops tracking the orange one, the network is refusing work.
+- **Fundamental diagram** — flow against density, the phase portrait of the
+  network. Drive demand up and back down and it traces a *loop* rather than
+  retracing one curve: congestion clears more slowly than it forms.
+- **Space-time** — corridor position against time, coloured by congestion.
+  Stop-and-go waves appear as stripes travelling *backwards* against the
+  traffic; a working green wave appears as clean forward diagonals.
+- **Queues by intersection** — which junction is actually the problem.
+
+## Controls
+
+| | |
+|---|---|
+| Left-click | select intersection / entry point / road |
+| Left-drag, middle-drag | pan |
+| Right-click | select a car — shows its route and what is blocking it |
+| Scroll | zoom on the map, scroll on the panel |
+| `SPACE` | pause |
+| `+` / `-` | simulation speed |
+| `F`, `Home` | fit view |
+| `X` | block or clear the selected road (incident) |
+| `H` | toggle heatmap |
+| `D` | debug overlay (conflict zones) |
+| `1`–`4` | switch tab |
+
+## Headless experiments
+
+```bash
+# Compare all control schemes on a scenario
+python experiment.py --scenario asymmetric --seeds 5 --out runs/asym.csv
+
+# Find the capacity knee
+python experiment.py --sweep-load 0.3:1.5:13 --seeds 3
+
+# Sweep green time or green-wave speed
+python experiment.py --sweep-green 8:40:9
+python experiment.py --sweep-offset 20:200:10
+```
+
+Results report the standard deviation across seeds. A single run of a
+stochastic simulation can differ 15% from the next, so differences smaller
+than the spread are not real.
+
+## Architecture
+
+| Module | Role |
+|---|---|
+| `network.py` | `LaneSegment`, `SignalGroup`, `ConflictZone`, `Network` + spatial index |
+| `car2.py` | IDM-lite car-following, route following, blocking rules |
+| `phases2.py` | `PhaseManager` — the six schemes, coordination offsets |
+| `intersection2.py` | Four-arm junction geometry, permissive & protected-left phasing |
+| `grid_builder.py` | Builds an M×N grid; stochastic multi-hop route planning |
+| `spawner.py` | Per-entry demand generation with a pending queue |
+| `capacity.py` | Analytic capacity model behind the demand axis |
+| `world.py` | `Settings` → a built, seeded, reproducible world |
+| `metrics.py` | Time series, fundamental diagram, space-time, per-junction stats |
+| `charts.py` | Chart widgets and the congestion colour ramp |
+| `renderer.py` | Roads, vehicles, signals, congestion heatmap |
+| `ui2.py` / `ui_panels.py` | Widget primitives / tabbed panels |
+| `experiment.py` | Headless runner, replication, sweeps, CSV |
+| `main.py` | Application |
+
+Cars are located as `(segment, distance_along)` on a directed lane graph, and
+blocking is resolved through a per-segment spatial index rebuilt each tick —
+so a car sees whatever is genuinely in front of it, whichever approach that
+vehicle came from. The simulation steps at a fixed 50 Hz independently of
+frame rate, so results are reproducible from a seed.
+
+## Tests
+
+```bash
+python -m pytest tests/ -q
+```
+
+The suite checks physical invariants rather than implementation details: cars
+never overlap or cross a red light, nothing vanishes, an oversaturated network
+is congested rather than deadlocked, and the reported statistics match what
+the vehicles are actually doing.
