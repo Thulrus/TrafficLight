@@ -191,7 +191,15 @@ If you add a movement type, work out which of the three applies to it.
 - Lane discipline lives in one place — the `_wire` call in `Intersection2` —
   and `lanes_for()` derives from it. Do not restate the rules elsewhere.
 - Protected phasing requires a left-turn bay; without one it falls back to
-  permissive and the app says so.
+  permissive and the app says so (see `RunPanel.left_turn_status`).
+- Turn direction has one ground truth: **a left turn crosses the oncoming
+  stream, a right turn does not.** The arm names say where traffic comes
+  FROM, so the N arm carries southbound traffic and its left exit is east.
+  This was wrong on the east/west arms for a long time and no amount of
+  consistent naming revealed it — only the geometric test did.
+- `LaneSegment.retarget_end` is for links between junctions of differing
+  width only. Applying it broadly snaps any mismatched endpoint onto its
+  successor, which repairs the picture and hides the fault.
 - `LANE_W` in `intersection2.py` is the single source of truth for lane
   geometry; `renderer.ROAD_HALF_W` derives from it. They were independent
   constants once and drifted, so every lane was drawn over its neighbour.

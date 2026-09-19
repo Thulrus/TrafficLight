@@ -21,19 +21,23 @@ from car2 import Route
 
 _OPPOSITE  = {'N': 'S', 'S': 'N', 'E': 'W', 'W': 'E'}
 
-# For each entry arm, which exit arm corresponds to a driver's left / right turn.
-# Derived from screen-space geometry (y increases downward):
-#   left  = clockwise rotation of travel vector
-#   right = counter-clockwise rotation of travel vector
-_LEFT_EXIT  = {'N': 'E', 'S': 'W', 'E': 'N', 'W': 'S'}
-_RIGHT_EXIT = {'N': 'W', 'S': 'E', 'E': 'S', 'W': 'N'}
+# For each entry arm, which exit arm is the driver's left / right turn.
+# An arm is named for where traffic comes FROM, so the N arm carries
+# southbound traffic.  Facing south your left is east; facing north, west;
+# facing west, south; facing east, north.
+#
+# The east/west entries used to be inverted.  The tell is that a left turn
+# must cross the oncoming stream and a right turn must not — see
+# tests/test_simulation.py::test_left_turns_cross_oncoming_traffic.
+_LEFT_EXIT  = {'N': 'E', 'S': 'W', 'E': 'S', 'W': 'N'}
+_RIGHT_EXIT = {'N': 'W', 'S': 'E', 'E': 'N', 'W': 'S'}
 
 # (entry_arm, exit_arm) → 'straight' | 'left' | 'right'
 _TURN_TYPE: dict[tuple[str, str], str] = {
     ('N', 'S'): 'straight', ('N', 'E'): 'left',  ('N', 'W'): 'right',
     ('S', 'N'): 'straight', ('S', 'W'): 'left',  ('S', 'E'): 'right',
-    ('E', 'W'): 'straight', ('E', 'N'): 'left',  ('E', 'S'): 'right',
-    ('W', 'E'): 'straight', ('W', 'S'): 'left',  ('W', 'N'): 'right',
+    ('E', 'W'): 'straight', ('E', 'S'): 'left',  ('E', 'N'): 'right',
+    ('W', 'E'): 'straight', ('W', 'N'): 'left',  ('W', 'S'): 'right',
 }
 
 
@@ -318,13 +322,23 @@ class GridBuilder:
                     a.s_departs[i].successors = [bn.through_approaches('N')[i]]
                     bn.n_departs[i].successors = [a.through_approaches('S')[i]]
 
-        # Where a bay junction meets a plain one the road changes width, so
-        # the two lane centres do not coincide.  Taper the departure into its
-        # successor over the length of the link rather than leaving a step.
-        for seg in network.segments.values():
-            for succ in seg.successors:
-                if seg.waypoints[-1] != succ.waypoints[0]:
-                    seg.retarget_end(succ.waypoints[0])
+        # Where a junction with bays meets one without, the road changes
+        # width and the two lane centres do not line up.  Taper the departure
+        # into its successor over the length of the link rather than leaving
+        # a step.
+        #
+        # Deliberately restricted to links BETWEEN junctions.  Applying it to
+        # everything, including the turn arcs inside a box, silently drags any
+        # mismatched endpoint onto its successor — which repairs the picture
+        # while leaving the underlying geometry wrong, and hid a swapped
+        # left/right turn from the tests that should have caught it.
+        for col in grid:
+            for inter in col:
+                for dep in (*inter.n_departs, *inter.s_departs,
+                            *inter.e_departs, *inter.w_departs):
+                    for succ in dep.successors:
+                        if dep.waypoints[-1] != succ.waypoints[0]:
+                            dep.retarget_end(succ.waypoints[0])
 
         # ── Build approach-segment lookup for multi-hop route planner ──
         # Maps seg_id → (inter, arm, lane_idx) for every approach segment.

@@ -184,6 +184,23 @@ class RunPanel:
         self._widgets_top = [self._scenario, self._load_btn]
         self._q_h = 0
 
+    def left_turn_status(self) -> str:
+        """Plain-language description of the left-turn treatment in force."""
+        bays = self._bays.value != 'none'
+        if self._phasing.value == 'protected_left':
+            if not bays:
+                return ('Protected left needs a turn bay to hold at red. '
+                        'Set Left-turn bays to "all", or give one junction a '
+                        'bay in Tune. Until then lefts stay permissive.')
+            return ('Lefts get their own green arrow on a 4th phase. Turners '
+                    'never conflict, but every movement waits longer.')
+        if bays:
+            return ('Lefts wait in their own lane for a gap in oncoming '
+                    'traffic — no arrow, but they no longer block through '
+                    'traffic.')
+        return ('Lefts share the through lane and wait for a gap in oncoming '
+                'traffic, blocking everything behind them.')
+
     # -- layout -----------------------------------------------------------
     def layout(self, x, y, w, font) -> int:
         y0 = y
@@ -196,8 +213,14 @@ class RunPanel:
                      _wrap_height(sc.notes, font, w - 8) + 10)
         y += self._q_h
 
-        for wd in (self._load, self._scheme, self._phasing, self._bays,
-                   self._lefts, self._keep, self._green):
+        for wd in (self._load, self._scheme, self._phasing, self._bays):
+            y += wd.layout(x, y, w)
+        # Spell out what left turns will actually do, because "protected"
+        # silently means "permissive" without a bay to hold at red.
+        self._lt_y = y
+        self._lt_h = _wrap_height(self.left_turn_status(), font, w - 8) + 4
+        y += self._lt_h
+        for wd in (self._lefts, self._keep, self._green):
             y += wd.layout(x, y, w)
 
         y += self._hdr_setup.layout(x, y, w)
@@ -225,8 +248,12 @@ class RunPanel:
         y += 2
         _text_block(surf, font, sc.notes, x + 4, y, w - 8, _TEXT_DIM)
 
-        for wd in (self._load, self._scheme, self._phasing, self._bays,
-                   self._lefts, self._keep, self._green):
+        for wd in (self._load, self._scheme, self._phasing, self._bays):
+            wd.draw(surf, font)
+        _text_block(surf, font, self.left_turn_status(), x + 4, self._lt_y,
+                    w - 8, _TEXT_WARN if self._phasing.value == 'protected_left'
+                    and self._bays.value == 'none' else _TEXT_DIM)
+        for wd in (self._lefts, self._keep, self._green):
             wd.draw(surf, font)
         self._hdr_setup.draw(surf, font)
         if not self._hdr_setup.collapsed:

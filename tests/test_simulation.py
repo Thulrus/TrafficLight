@@ -366,6 +366,84 @@ def test_bay_adds_a_dedicated_left_only_lane():
     assert 0 not in inter.lanes_for('N', 'W')        # right
 
 
+def test_left_turns_cross_oncoming_traffic():
+    """The definition of a left turn, checked against geometry not labels.
+
+    A left turn crosses the oncoming stream; a right turn stays in its own
+    quadrant and crosses nothing.  The east and west arms had left and right
+    inverted, so cars in an east/west turn bay turned right, the protected
+    phase greened the wrong movement, and permissive yielding was applied to
+    the movement that actually had right of way.  Naming alone could not
+    catch it — every label agreed with every other label, and all of them
+    were wrong together.
+    """
+    _net, grid, _sp, _rec = build_world(Settings())
+    inter = grid[0][0]
+    cx, cy = inter.cx, inter.cy
+
+    def crosses_centreline(seg, arm: str) -> bool:
+        # Opposing traffic on the N/S arms sits across x = cx; on the E/W
+        # arms, across y = cy.
+        vals = [(p[0] - cx) if arm in 'NS' else (p[1] - cy)
+                for p in seg.waypoints]
+        return min(vals) < -0.5 and max(vals) > 0.5
+
+    for arm in 'NSEW':
+        left = getattr(inter, f'{arm.lower()}_left')
+        right = getattr(inter, f'{arm.lower()}_right')
+        assert crosses_centreline(left, arm), (
+            f'{left.seg_id} is called a left turn but crosses nothing')
+        assert not crosses_centreline(right, arm), (
+            f'{right.seg_id} is called a right turn but crosses oncoming')
+
+
+def test_turn_tables_agree_with_geometry():
+    """The routing tables and the drawn arcs must describe the same turn."""
+    from grid_builder import _LEFT_EXIT, _RIGHT_EXIT, _TURN_TYPE
+    _net, grid, _sp, _rec = build_world(Settings())
+    inter = grid[0][0]
+
+    for arm in 'NSEW':
+        left_exit = _LEFT_EXIT[arm]
+        right_exit = _RIGHT_EXIT[arm]
+        assert _TURN_TYPE[(arm, left_exit)] == 'left'
+        assert _TURN_TYPE[(arm, right_exit)] == 'right'
+        assert inter._TURN_OF[(arm, left_exit)] == 'left'
+        assert inter._TURN_OF[(arm, right_exit)] == 'right'
+        # The arc the tables name must be the arc that physically goes there.
+        left = getattr(inter, f'{arm.lower()}_left')
+        departs = getattr(inter, f'{left_exit.lower()}_departs')
+        assert left.successors[0] in departs, (
+            f'{arm} left turn does not exit via the {left_exit} arm')
+        right = getattr(inter, f'{arm.lower()}_right')
+        departs = getattr(inter, f'{right_exit.lower()}_departs')
+        assert right.successors[0] in departs
+
+
+def test_bay_traffic_only_ever_turns_left():
+    """Whatever enters a turn bay must leave it as a left turn."""
+    net, grid, _sp, _rec = build_world(
+        Settings(left_bays=True, load=0.85, left_turn_bias=0.4, seed=1))
+    bays = {id(i.approaches(a)[0]) for col in grid for i in col
+            for a in 'NSEW'}
+    watching: set[int] = set()
+    moves = 0
+    for _ in range(int(180 / DT)):
+        net.update(DT)
+        for car in net.cars:
+            if car.route.finished:
+                continue
+            key = id(car.route.current)
+            if key in bays:
+                watching.add(car.car_id)
+            elif car.car_id in watching:
+                watching.discard(car.car_id)
+                moves += 1
+                assert car.route.current.seg_id.endswith('_left'), (
+                    f'car left a turn bay onto {car.route.current.seg_id}')
+    assert moves > 10, 'too few bay movements observed to conclude anything'
+
+
 def test_through_lanes_line_up_across_a_junction():
     """A straight movement must not change lane inside the box.
 

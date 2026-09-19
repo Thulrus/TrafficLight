@@ -82,9 +82,9 @@ turner blocks the through traffic sharing its lane. Left-turn demand drives
 it: 129.8 -> 81.2 cars/min going from 10% to 60% left share.
 
 **Left-turn bays are the fix; the protected arrow usually is not.** At equal
-absolute demand, busy: shared lane 69.9 cars/min at 28.4 s delay, turn bay
-103.4 at 13.3 s, turn bay plus protected phase 65.5 at 67.0 s. Under light
-demand the bay makes almost no difference (75.6 vs 74.2) — it removes a
+absolute demand, busy: shared lane 75.5 cars/min at 31.3 s delay, turn bay
+100.4 at 14.4 s, turn bay plus protected phase 66.3 at 65.1 s. Under light
+demand the bay makes almost no difference (76.2 vs 73.8) — it removes a
 bottleneck, and a network with spare capacity does not have one. Bays are
 per-intersection. Protected phasing requires a bay, which is both the
 real-world dependency and what makes it work — it needs a lane it can hold
@@ -112,6 +112,18 @@ feed one departure lane, and cars on different arcs cannot see each other
 through the ordinary forward scan — they used to overlap at the merge point.
 Priority now goes to whoever is closer to it, with car id breaking ties, so
 the ordering is total and no pair can deadlock.
+
+**Left and right were swapped on the east and west arms.** Every label
+agreed with every other label and all of them were wrong together, so naming
+could not catch it. The invariant that does: a left turn crosses the
+oncoming stream, a right turn does not. Cars in an east/west turn bay turned
+right, the protected phase greened the wrong movement, and permissive
+yielding applied to traffic that had right of way.
+
+**A blanket geometry taper was hiding it.** Snapping every segment's end
+onto its successor repaired the picture while leaving the geometry wrong.
+The taper is now restricted to links between junctions, where road width
+genuinely changes.
 
 ## Module map
 

@@ -226,12 +226,15 @@ class Intersection2:
         # s_left: NB (S arm, lane 0, x = cx+ni) → WB (W depart, lane 0, y = cy-ei)
         self.s_left  = LaneSegment(f'{p}_s_left',
             [(cx + nia, cy + b), (cx + nia, cy - ei), (cx - b, cy - ei)])
-        # e_left: WB (E arm, lane 0, y = cy-ei) → NB (N depart, lane 0, x = cx+ni)
+        # e_left: WB (E arm, innermost) → SB (S depart, lane 0, x = cx-ni).
+        # Facing west, the driver's left is south — and the path must cross
+        # the oncoming eastbound lanes, which it does on its final leg.
         self.e_left  = LaneSegment(f'{p}_e_left',
-            [(cx + b, cy - eia), (cx + ni, cy - eia), (cx + ni, cy - b)])
-        # w_left: EB (W arm, lane 0, y = cy+ei) → SB (S depart, lane 0, x = cx-ni)
+            [(cx + b, cy - eia), (cx - ni, cy - eia), (cx - ni, cy + b)])
+        # w_left: EB (W arm, innermost) → NB (N depart, lane 0, x = cx+ni).
+        # Facing east, the driver's left is north.
         self.w_left  = LaneSegment(f'{p}_w_left',
-            [(cx - b, cy + eia), (cx - ni, cy + eia), (cx - ni, cy + b)])
+            [(cx - b, cy + eia), (cx + ni, cy + eia), (cx + ni, cy - b)])
 
         # ── Right-turn arcs (driver's right) ─────────────────────────────
         # n_right: SB (N arm, lane n-1, x = cx-no) → WB (W depart, lane n-1, y = cy-eo)
@@ -240,12 +243,13 @@ class Intersection2:
         # s_right: NB (S arm, lane n-1, x = cx+no) → EB (E depart, lane n-1, y = cy+eo)
         self.s_right = LaneSegment(f'{p}_s_right',
             [(cx + noa, cy + b), (cx + noa, cy + eo), (cx + b, cy + eo)])
-        # e_right: WB (E arm, lane n-1, y = cy-eo) → SB (S depart, lane n-1, x = cx-no)
+        # e_right: WB (E arm, outermost) → NB (N depart, lane n-1, x = cx+no).
+        # A right turn stays in its own quadrant and crosses nothing.
         self.e_right = LaneSegment(f'{p}_e_right',
-            [(cx + b, cy - eoa), (cx - no, cy - eoa), (cx - no, cy + b)])
-        # w_right: EB (W arm, lane n-1, y = cy+eo) → NB (N depart, lane n-1, x = cx+no)
+            [(cx + b, cy - eoa), (cx + no, cy - eoa), (cx + no, cy - b)])
+        # w_right: EB (W arm, outermost) → SB (S depart, lane n-1, x = cx-no)
         self.w_right = LaneSegment(f'{p}_w_right',
-            [(cx - b, cy + eoa), (cx + no, cy + eoa), (cx + no, cy - b)])
+            [(cx - b, cy + eoa), (cx - no, cy + eoa), (cx - no, cy + b)])
 
         # ── Colour hints ─────────────────────────────────────────────────
         for seg in (*self.n_approaches, *self.s_approaches,
@@ -295,12 +299,12 @@ class Intersection2:
         # connects to: left turns → innermost lane [0], right turns → outermost [-1].
         self.n_left.successors  = [self.e_departs[0]]
         self.s_left.successors  = [self.w_departs[0]]
-        self.e_left.successors  = [self.n_departs[0]]
-        self.w_left.successors  = [self.s_departs[0]]
+        self.e_left.successors  = [self.s_departs[0]]
+        self.w_left.successors  = [self.n_departs[0]]
         self.n_right.successors = [self.w_departs[-1]]
         self.s_right.successors = [self.e_departs[-1]]
-        self.e_right.successors = [self.s_departs[-1]]
-        self.w_right.successors = [self.n_departs[-1]]
+        self.e_right.successors = [self.n_departs[-1]]
+        self.w_right.successors = [self.s_departs[-1]]
 
         # ── Signal groups ────────────────────────────────────────────────
         self.ns_signal = SignalGroup(f'{p}_ns')
@@ -452,11 +456,17 @@ class Intersection2:
         ]
 
     # ── Movement lookup ──────────────────────────────────────────────────
+    # Which movement an (entry arm, exit arm) pair is, from the driver's seat.
+    # Facing south your left is east; facing north, west; facing west, south;
+    # facing east, north.  The east/west rows were inverted, which swapped
+    # left and right for half the network: cars in an east/west turn bay
+    # turned right, their protected phase greened the wrong movement, and
+    # permissive yielding applied to the movement that has right of way.
     _TURN_OF = {
         ('N', 'S'): 'straight', ('N', 'E'): 'left',  ('N', 'W'): 'right',
         ('S', 'N'): 'straight', ('S', 'W'): 'left',  ('S', 'E'): 'right',
-        ('E', 'W'): 'straight', ('E', 'N'): 'left',  ('E', 'S'): 'right',
-        ('W', 'E'): 'straight', ('W', 'S'): 'left',  ('W', 'N'): 'right',
+        ('E', 'W'): 'straight', ('E', 'S'): 'left',  ('E', 'N'): 'right',
+        ('W', 'E'): 'straight', ('W', 'N'): 'left',  ('W', 'S'): 'right',
     }
 
     def approaches(self, arm: str) -> list:

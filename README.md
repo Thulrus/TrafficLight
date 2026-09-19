@@ -121,22 +121,24 @@ everywhere — configurable from the Run tab for the whole grid, or from Tune
 for one selected intersection.
 
 **A protected phase** removes the conflict entirely with a dedicated left
-arrow. It requires a bay (a protected arrow without a turn lane is not a
-configuration anyone builds), and it costs: four phases double the cycle and
-halve every movement's share of green.
+arrow on a fourth phase. It requires a bay — a protected arrow with no turn
+lane to hold at red is not a configuration anyone builds — and it costs:
+four phases double the cycle and halve every movement's share of green. The
+Run tab states which of the three treatments is actually in force, because
+"protected" quietly means "permissive" when there is no bay to go with it.
 
 Measured at equal absolute demand, 3 seeds × 240 s (throughput cars/min,
 delay seconds):
 
 | Treatment | Light demand | Busy demand |
 |---|---|---|
-| shared lane, permissive | 74.2 · 12.0 s | 69.9 · 28.4 s |
-| **turn bay, permissive** | 75.6 · 11.0 s | **103.4 · 13.3 s** |
-| turn bay + protected phase | 61.2 · 49.1 s | 65.5 · 67.0 s |
+| shared lane, permissive | 73.8 · 14.5 s | 75.5 · 31.3 s |
+| **turn bay, permissive** | 76.2 · 11.0 s | **100.4 · 14.4 s** |
+| turn bay + protected phase | 60.7 · 48.8 s | 66.3 · 65.1 s |
 
 The bay is worth little when the network is quiet — there is spare capacity
-either way — and worth a great deal once it is busy: **+48% throughput and
-delay cut from 28 s to 13 s**. That is the signature of a bottleneck being
+either way — and worth a great deal once it is busy: **+33% throughput and
+delay cut from 31 s to 14 s**. That is the signature of a bottleneck being
 removed rather than demand being shuffled around.
 
 So the fix for a left-turn queue is usually the lane, not the arrow. The
