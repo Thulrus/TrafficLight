@@ -97,7 +97,7 @@ class Spawner:
         """
         entry = self.entry
         indexed = network.seg_index.get(id(entry))
-        cars = list(indexed[1]) if indexed else []
+        cars = list(indexed[2]) if indexed else []
         cars.extend(c for c in extra
                     if not c.route.finished and c.route.current is entry)
         cars.sort(key=lambda c: c.dist_along)

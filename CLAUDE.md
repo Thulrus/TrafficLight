@@ -11,6 +11,8 @@ that reveals it. Treat "can you see it?" and "can you measure it?" as part of
 the definition of done for any feature.
 
 Run it: `python main.py`. Tests: `python -m pytest tests/ -q`.
+Pre-flight: `python smoke.py` (headless; runs every scenario long enough for
+vehicles to complete trips).
 
 ## Environment
 
@@ -40,9 +42,15 @@ module is worse than no task at all. Concretely:
 - Keep `launch.json` in step: if something is worth a task, it is usually
   worth a way to debug it.
 
-Verify a task by running its command in a shell before committing. Several
-of these are long multi-line `-c` one-liners and a quoting mistake will not
-surface until someone tries to use it.
+Verify a task by running its command in a shell before committing — and make
+sure it runs long enough to mean something. The original smoke task stepped
+each scenario for two simulated seconds, less than the time for any vehicle
+to complete a trip, so it passed while the app crashed ten seconds in. A
+check that never reaches the interesting part of the lifecycle is worse than
+no check, because it is trusted.
+
+Prefer a small script (`smoke.py`) over a long inline `python -c` for
+anything non-trivial: one-liners hide quoting bugs and cannot be tested.
 
 ## Architecture
 
@@ -68,6 +76,7 @@ that vehicle came from.
 | `experiment.py` | Headless runner, replication, sweeps, CSV |
 | `scenarios.py` | Named situations, each posing a question |
 | `main.py` | Application, fixed-timestep loop |
+| `smoke.py` | Headless pre-flight: every scenario, drawn, past first exits |
 
 `world.build_world(Settings)` is the **only** way a network gets built. The
 app, the experiment runner and the in-app A/B all go through it — two runs
@@ -136,10 +145,21 @@ output. When a test fails, first ask whether the simulation is wrong — two
 of the original failures here were real bugs, one was a bad measurement in
 the test itself.
 
-Note: `network.seg_index` is rebuilt at the *start* of each tick, so reading
-it after `update()` returns will list cars that changed segment mid-tick
-under their previous segment. Group from `network.cars` when asserting on
-positions.
+### The spatial index is a within-tick structure
+
+`network.seg_index` is rebuilt at the *start* of each tick. After `update()`
+returns it is stale in two ways, and both have already caused bugs:
+
+1. It lists cars that changed segment mid-tick under their **previous**
+   segment, which produced a false "cars overlapped" test failure.
+2. It lists cars that **finished their route** mid-tick. Those are gone from
+   `network.cars`, and `car.route.current` raises `IndexError` for them. The
+   renderer derived a segment via `cars[0].route.current` and crashed the app
+   the first time any vehicle completed a trip.
+
+Rules: anything reading the index between ticks must group from
+`network.cars` instead, and nothing may reach through a car to find its
+segment — index entries are `(segment, dists, cars)` and carry it directly.
 
 ## Gotchas
 

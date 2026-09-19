@@ -120,16 +120,19 @@
             "problemMatcher": []
         },
         {
-            // Proves the whole stack builds, steps and renders without a
-            // display. Good first check after touching the sim or renderer.
+            // Runs every scenario for 45 simulated seconds, drawing every
+            // frame and cycling all four tabs. Long enough that vehicles
+            // complete trips, which is where the lifecycle bugs live: a
+            // two-second version of this passed while the app crashed ten
+            // seconds in. Fails if any scenario serves nobody.
             "label": "test: headless smoke",
             "type": "shell",
-            "command": "SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy .venv/bin/python3 -c \"import main, scenarios; app = main.App(); C = lambda p, v: type('C', (), {'target': 'global', 'param': p, 'value': v})(); [ (app.apply_change(C('load_scenario', s.key)), [app.step(1/60) for _ in range(120)], [ (setattr(app.panel.tabs, 'index', t), app.draw()) for t in range(4)]) for s in scenarios.SCENARIOS ]; print(f'OK - {len(scenarios.SCENARIOS)} scenarios built, stepped and drew all 4 tabs')\"",
+            "command": "SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy .venv/bin/python3 smoke.py",
             "options": { "cwd": "${workspaceFolder}" },
             "group": "test",
             "presentation": {
                 "reveal": "always",
-                "panel": "shared",
+                "panel": "dedicated",
                 "clear": true
             },
             "problemMatcher": []

@@ -219,6 +219,85 @@ def test_incident_blocks_and_reroutes():
     assert net.total_exited > 0, 'network stopped serving entirely'
 
 
+# ── The index must never be read as if it were live ────────────────────────
+
+def test_index_holds_finished_cars_after_update():
+    """Documents the trap: the index is a within-tick structure.
+
+    It is rebuilt at the start of a tick, so a car that finishes its route
+    during that tick is gone from ``network.cars`` but still listed here, and
+    ``car.route.current`` raises for it.  Anything reading the index between
+    ticks must not reach through a car.
+    """
+    net, *_ = build_world(Settings(load=0.8, seed=1))
+    saw_stale = False
+    for _ in range(int(400 / DT)):
+        net.update(DT)
+        stale = [c for (_seg, _d, cars) in net.seg_index.values()
+                 for c in cars if c.route.finished]
+        if stale:
+            saw_stale = True
+            assert all(c not in net.cars for c in stale)
+            break
+    assert saw_stale, 'expected at least one car to finish mid-tick'
+
+
+def test_index_entries_carry_their_own_segment():
+    """So no consumer has to derive it from a car that may have finished."""
+    net, *_ = build_world(Settings(load=0.8, seed=1))
+    for _ in range(int(60 / DT)):
+        net.update(DT)
+    assert net.seg_index
+    for key, (seg, dists, cars) in net.seg_index.items():
+        assert id(seg) == key
+        assert len(dists) == len(cars)
+        assert dists == sorted(dists)
+
+
+def test_congestion_survives_a_car_completing_its_trip():
+    """Regression: this crashed the app the first time any car exited.
+
+    ``segment_congestion`` derived the segment from ``cars[0]``, which raised
+    IndexError as soon as that car's route was finished.
+    """
+    import os
+    os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
+    from renderer import segment_congestion
+
+    net, *_ = build_world(Settings(load=0.8, seed=1))
+    exits_seen = 0
+    for _ in range(int(400 / DT)):
+        before = net.total_exited
+        net.update(DT)
+        # Call it on every tick, so the tick where a car exits is covered.
+        cong = segment_congestion(net)
+        assert all(all(-1.0 <= v <= 1.0 for v in bins)
+                   for bins in cong.values())
+        exits_seen += net.total_exited - before
+        if exits_seen >= 5:
+            break
+    assert exits_seen >= 5, 'no cars completed a trip; test proved nothing'
+
+
+def test_app_runs_past_the_first_completed_trips():
+    """End-to-end: build, step well past the first exits, and draw.
+
+    The original headless smoke check stepped only two seconds per scenario —
+    less than the time for any car to finish — so it passed while the app
+    crashed ten seconds in.
+    """
+    import os
+    os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
+    os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
+    import main
+
+    app = main.App()
+    for _ in range(60 * 60):          # 60 s of frames at 60 fps
+        app.step(1.0 / 60.0)
+        app.draw()
+    assert app.network.total_exited > 0, 'no trips completed in 60 s'
+
+
 # ── Capacity model ─────────────────────────────────────────────────────────
 
 def test_capacity_estimate_is_within_tolerance_at_default_timing():

@@ -203,7 +203,7 @@ class Car:
         # --- Same segment: first car strictly ahead of us ---
         entry = index.get(id(seg))
         if entry is not None:
-            dists, cars = entry
+            _seg, dists, cars = entry
             i = bisect_right(dists, my_dist)
             while i < len(cars):
                 other = cars[i]
@@ -217,7 +217,7 @@ class Car:
             next_seg = self.route.segments[next_idx]
             entry = index.get(id(next_seg))
             if entry is not None:
-                dists, cars = entry
+                _seg, dists, cars = entry
                 # Nearest car on the next segment is the one with the
                 # smallest dist_along — i.e. the head of the sorted list.
                 for other in cars:
@@ -343,7 +343,7 @@ class Car:
         entry = network.seg_index.get(id(exit_seg))
         if not entry:
             return float('inf')
-        dists, cars = entry
+        _seg, dists, cars = entry
         # Room for one vehicle plus its minimum gap at the head of the exit,
         # and that vehicle must actually be stuck rather than pulling away.
         needed = 2 * self.RADIUS + self.MIN_GAP

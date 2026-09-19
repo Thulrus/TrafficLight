@@ -161,10 +161,17 @@ class Network:
         self.keep_box_clear: bool = True
 
         # ── Spatial index (Phase 1) ───────────────────────────────────
-        # id(segment) → (dists, cars) with both lists sorted ascending by
-        # dist_along.  Rebuilt once per tick; turns the old O(N) per-car
-        # forward scan into a bisect + single step.
-        self.seg_index: dict[int, tuple[list[float], list]] = {}
+        # id(segment) → (segment, dists, cars), with dists and cars sorted
+        # ascending by dist_along.  Rebuilt once per tick; turns the old O(N)
+        # per-car forward scan into a bisect plus a single step.
+        #
+        # The segment is stored explicitly so no consumer ever has to reach
+        # through a car to find it.  Cars that finish their route mid-tick are
+        # removed from `cars` but remain in this structure until the next
+        # rebuild, and `car.route.current` raises for them — deriving the
+        # segment from `cars[0]` crashed the renderer the first time any
+        # vehicle completed a trip.
+        self.seg_index: dict[int, tuple[LaneSegment, list[float], list]] = {}
 
         # Aggregate statistics
         self.sim_time: float = 0.0
@@ -273,16 +280,17 @@ class Network:
         tick (rather than maintaining the structure incrementally) keeps the
         ordering correct while staying simple and allocation-light.
         """
-        buckets: dict[int, list] = {}
+        buckets: dict[int, tuple[LaneSegment, list]] = {}
         for car in self.cars:
             if car.route.finished:
                 continue
-            buckets.setdefault(id(car.route.current), []).append(car)
+            seg = car.route.current
+            buckets.setdefault(id(seg), (seg, []))[1].append(car)
 
-        index: dict[int, tuple[list[float], list]] = {}
-        for key, cars in buckets.items():
+        index: dict[int, tuple[LaneSegment, list[float], list]] = {}
+        for key, (seg, cars) in buckets.items():
             cars.sort(key=lambda c: c.dist_along)
-            index[key] = ([c.dist_along for c in cars], cars)
+            index[key] = (seg, [c.dist_along for c in cars], cars)
         self.seg_index = index
 
     def update(self, dt: float) -> None:

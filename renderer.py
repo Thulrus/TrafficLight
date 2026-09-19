@@ -87,12 +87,22 @@ def segment_congestion(network: Network) -> dict[int, list[float]]:
 
     Bins with no vehicle are left at -1 and render as plain asphalt: an empty
     road is not a free-flowing one, and the two should not look alike.
+
+    Grouped from ``network.cars`` rather than ``network.seg_index``.  The
+    index is a within-tick structure: it is rebuilt at the start of a tick,
+    so by the time a frame is drawn it still lists any car that finished its
+    route during that tick.  ``network.cars`` is authoritative at every point
+    between ticks, which is when rendering happens.
     """
-    out: dict[int, list[float]] = {}
-    for key, (_dists, cars) in network.seg_index.items():
-        if not cars:
+    buckets: dict[int, tuple[LaneSegment, list]] = {}
+    for car in network.cars:
+        if car.route.finished:
             continue
-        seg = cars[0].route.current
+        seg = car.route.current
+        buckets.setdefault(id(seg), (seg, []))[1].append(car)
+
+    out: dict[int, list[float]] = {}
+    for key, (seg, cars) in buckets.items():
         n_bins = max(1, int(seg.length_px / HEAT_BIN_PX))
         sums = [0.0] * n_bins
         counts = [0] * n_bins
