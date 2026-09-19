@@ -82,11 +82,19 @@ turner blocks the through traffic sharing its lane. Left-turn demand drives
 it: 129.8 -> 81.2 cars/min going from 10% to 60% left share.
 
 **Left-turn bays are the fix; the protected arrow usually is not.** At equal
-absolute demand with 60% of turning demand going left: shared lane 69.9
-cars/min at 28.4 s delay, turn bay 100.7 at 13.6 s, turn bay plus protected
-phase 61.8 at 49.0 s. Bays are per-intersection. Protected phasing now
-requires a bay, which is both the real-world dependency and what makes it
-work — it needs a lane it can hold at red without stopping through traffic.
+absolute demand, busy: shared lane 69.9 cars/min at 28.4 s delay, turn bay
+103.4 at 13.3 s, turn bay plus protected phase 65.5 at 67.0 s. Under light
+demand the bay makes almost no difference (75.6 vs 74.2) — it removes a
+bottleneck, and a network with spare capacity does not have one. Bays are
+per-intersection. Protected phasing requires a bay, which is both the
+real-world dependency and what makes it work — it needs a lane it can hold
+at red without stopping through traffic.
+
+**Through lanes share one offset from approach to departure.** When the bay
+was first added as an approach-only lane the departures stayed put, so every
+straight-through car stepped sideways by a lane width inside the junction,
+and departure lane 0 fed the next junction's *bay* rather than its through
+lane. Links between junctions of differing width now taper.
 
 **Cars choose their lane on entering each link.** The lane used to be fixed
 at spawn and carried through every hop, so a car could never turn left

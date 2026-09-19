@@ -89,24 +89,30 @@ class Intersection2:
         b, p = box_half, inter_id
         top, bottom = cy - arm_length, cy + arm_length
         left, right  = cx - arm_length, cx + arm_length
-        # Through/departure lanes.
-        ns_off = _offsets(self.ns_lanes)
-        ew_off = _offsets(self.ew_lanes)
-
-        # A left-turn bay is an EXTRA lane on the approach only, inboard of
-        # the through lanes, which is why approaches and departures no longer
-        # share an offset list.  Without it, left-turners queue in the same
-        # lane as through traffic and block it while they wait for a gap —
-        # the single biggest source of avoidable delay in this model.
+        # A left-turn bay is an EXTRA lane inboard of the through lanes, so
+        # the road is one lane wider on each arm.  Without it, left-turners
+        # queue in the same lane as through traffic and block it while they
+        # wait for a gap — the biggest source of avoidable delay here.
         #
         # Modelled as a full-length dedicated lane rather than the short bay
-        # of real junctions, because there is no lane-changing model: cars
+        # of a real junction, because there is no lane-changing model: cars
         # choose their lane when they enter the link (see _plan_one_hop), so
         # the lane has to exist for the whole link for them to sit in it.
         self.left_bay = bool(left_bay)
         self.bay = 1 if self.left_bay else 0
+
+        # Approach lanes, innermost first: the bay (when present) then the
+        # through lanes.
         ns_ap_off = _offsets(self.ns_lanes + self.bay)
         ew_ap_off = _offsets(self.ew_lanes + self.bay)
+
+        # Through lanes keep ONE offset list shared by the approach, the box
+        # and the departure.  Getting this wrong is not cosmetic: if the
+        # departure sits at a different offset from the approach lane feeding
+        # it, every straight-through car changes lane inside the junction —
+        # which is both wrong and exactly what a through lane is not for.
+        ns_off = ns_ap_off[self.bay:]
+        ew_off = ew_ap_off[self.bay:]
 
         # ── Approach segments (right-hand directional offsets) ────────────
         # SB (N approach): west of center   x = cx - off
@@ -173,29 +179,26 @@ class Intersection2:
         self.e_depart = self.e_departs[0]
 
         # ── Box straight segments (per lane, maintain directional offsets) ────
-        # Each straight arc joins approach through-lane (bay + j) to
-        # departure lane j; with a bay present those sit one lane apart, so
-        # the arc takes up the small lateral shift inside the box.
-        _nsa = lambda j: ns_ap_off[self.bay + j]
-        _ewa = lambda j: ew_ap_off[self.bay + j]
+        # Through lanes share one offset list end to end, so a straight
+        # movement really is straight.
         self.n_straights: list[LaneSegment] = [
             LaneSegment(f'{p}_n_straight_{j}',
-                        [(cx - _nsa(j), cy - b), (cx - o, cy + b)])
+                        [(cx - o, cy - b), (cx - o, cy + b)])
             for j, o in enumerate(ns_off)
         ]
         self.s_straights: list[LaneSegment] = [
             LaneSegment(f'{p}_s_straight_{j}',
-                        [(cx + _nsa(j), cy + b), (cx + o, cy - b)])
+                        [(cx + o, cy + b), (cx + o, cy - b)])
             for j, o in enumerate(ns_off)
         ]
         self.e_straights: list[LaneSegment] = [
             LaneSegment(f'{p}_e_straight_{j}',
-                        [(cx + b, cy - _ewa(j)), (cx - b, cy - o)])
+                        [(cx + b, cy - o), (cx - b, cy - o)])
             for j, o in enumerate(ew_off)
         ]
         self.w_straights: list[LaneSegment] = [
             LaneSegment(f'{p}_w_straight_{j}',
-                        [(cx - b, cy + _ewa(j)), (cx + b, cy + o)])
+                        [(cx - b, cy + o), (cx + b, cy + o)])
             for j, o in enumerate(ew_off)
         ]
         # Backward-compat aliases

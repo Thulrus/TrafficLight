@@ -298,19 +298,33 @@ class GridBuilder:
                 col.append(inter)
             grid.append(col)
 
-        # ── Link horizontal neighbours (per lane) ──────────────────────
+        # ── Link neighbours, through lane to through lane ──────────────
+        # A departure lane must feed the next junction's *through* approach
+        # lane of the same index.  Indexing the raw approach list instead
+        # sends departure 0 into the left-turn bay, because the bay occupies
+        # index 0 — which puts through traffic in the turn lane and leaves
+        # the geometry 13 px out of line at every link.
         for c in range(self.cols - 1):
             for r in range(self.rows):
+                a, bn = grid[c][r], grid[c + 1][r]
                 for i in range(self.ew_lanes):
-                    grid[c][r].e_departs[i].successors     = [grid[c + 1][r].w_approaches[i]]
-                    grid[c + 1][r].w_departs[i].successors = [grid[c][r].e_approaches[i]]
+                    a.e_departs[i].successors = [bn.through_approaches('W')[i]]
+                    bn.w_departs[i].successors = [a.through_approaches('E')[i]]
 
-        # ── Link vertical neighbours (per lane) ────────────────────────
         for c in range(self.cols):
             for r in range(self.rows - 1):
+                a, bn = grid[c][r], grid[c][r + 1]
                 for i in range(self.ns_lanes):
-                    grid[c][r].s_departs[i].successors     = [grid[c][r + 1].n_approaches[i]]
-                    grid[c][r + 1].n_departs[i].successors = [grid[c][r].s_approaches[i]]
+                    a.s_departs[i].successors = [bn.through_approaches('N')[i]]
+                    bn.n_departs[i].successors = [a.through_approaches('S')[i]]
+
+        # Where a bay junction meets a plain one the road changes width, so
+        # the two lane centres do not coincide.  Taper the departure into its
+        # successor over the length of the link rather than leaving a step.
+        for seg in network.segments.values():
+            for succ in seg.successors:
+                if seg.waypoints[-1] != succ.waypoints[0]:
+                    seg.retarget_end(succ.waypoints[0])
 
         # ── Build approach-segment lookup for multi-hop route planner ──
         # Maps seg_id → (inter, arm, lane_idx) for every approach segment.

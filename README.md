@@ -125,14 +125,19 @@ arrow. It requires a bay (a protected arrow without a turn lane is not a
 configuration anyone builds), and it costs: four phases double the cycle and
 halve every movement's share of green.
 
-Measured at equal absolute demand, 3 seeds × 240 s, with 60% of turning
-demand going left:
+Measured at equal absolute demand, 3 seeds × 240 s (throughput cars/min,
+delay seconds):
 
-| Treatment | Throughput | Delay |
+| Treatment | Light demand | Busy demand |
 |---|---|---|
-| shared lane, permissive | 69.9/min | 28.4 s |
-| **turn bay, permissive** | **100.7/min** | **13.6 s** |
-| turn bay + protected phase | 61.8/min | 49.0 s |
+| shared lane, permissive | 74.2 · 12.0 s | 69.9 · 28.4 s |
+| **turn bay, permissive** | 75.6 · 11.0 s | **103.4 · 13.3 s** |
+| turn bay + protected phase | 61.2 · 49.1 s | 65.5 · 67.0 s |
+
+The bay is worth little when the network is quiet — there is spare capacity
+either way — and worth a great deal once it is busy: **+48% throughput and
+delay cut from 28 s to 13 s**. That is the signature of a bottleneck being
+removed rather than demand being shuffled around.
 
 So the fix for a left-turn queue is usually the lane, not the arrow. The
 protected phase is a trade — it buys predictability for turners at a real
@@ -140,9 +145,12 @@ cost to everyone else, and only pays when left-turn demand is heavy enough
 that even a bay cannot clear it. The `The left-turn problem` scenario sets
 this up to try.
 
-One simplification worth knowing: there is no continuous lane-changing
-model. Cars pick their lane when they enter each link, so a bay is modelled
-as a full-length dedicated lane rather than the short bay of a real junction.
+Two simplifications worth knowing. There is no continuous lane-changing
+model: cars pick their lane when they enter each link, so a bay is a
+full-length dedicated lane rather than the short bay of a real junction.
+And a road is one lane wider on each arm of a junction that has bays, so
+where a bay junction meets a plain one the link tapers between the two
+widths.
 
 ## Reading the charts## Reading the charts## Reading the charts
 

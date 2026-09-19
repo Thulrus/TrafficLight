@@ -83,6 +83,23 @@ class LaneSegment:
                 return (dx / length, dy / length)
         return (1.0, 0.0)
 
+    def retarget_end(self, point: tuple[float, float]) -> None:
+        """Move this segment's final waypoint and recompute its geometry.
+
+        Used to taper a link into a neighbour whose lanes sit at a different
+        offset — which happens wherever a junction with left-turn bays meets
+        one without, because the road is a lane wider on the bay side.
+        Without the taper the two ends simply fail to meet and cars jump
+        sideways at the join.
+        """
+        self.waypoints = list(self.waypoints[:-1]) + [tuple(point)]
+        self._cum = [0.0]
+        for i in range(len(self.waypoints) - 1):
+            dx = self.waypoints[i + 1][0] - self.waypoints[i][0]
+            dy = self.waypoints[i + 1][1] - self.waypoints[i][1]
+            self._cum.append(self._cum[-1] + math.sqrt(dx * dx + dy * dy))
+        self.length_px = self._cum[-1]
+
     def __repr__(self) -> str:
         return f'LaneSegment({self.seg_id!r}, len={self.length_px:.0f}px)'
 

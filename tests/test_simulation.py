@@ -366,6 +366,65 @@ def test_bay_adds_a_dedicated_left_only_lane():
     assert 0 not in inter.lanes_for('N', 'W')        # right
 
 
+def test_through_lanes_line_up_across_a_junction():
+    """A straight movement must not change lane inside the box.
+
+    The approach, the box arc and the departure for one through lane all sit
+    on the same offset.  When the bay was added as an approach-only lane the
+    departures stayed where they were, so every straight-through car stepped
+    sideways by a lane width in the middle of the junction.
+    """
+    for kw in ({}, {'left_bays': True},
+               {'left_bays': True, 'ns_lanes': 2, 'ew_lanes': 2}):
+        _net, grid, _sp, _rec = build_world(Settings(**kw))
+        inter = grid[0][0]
+        for arm in 'NSEW':
+            through = inter.through_approaches(arm)
+            arcs = getattr(inter, f'{arm.lower()}_straights')
+            for j, arc in enumerate(arcs):
+                # The whole chain — approach lane, box arc, departure — must
+                # sit on one line, not merely the arc in isolation.
+                dep = arc.successors[0]
+                pts = [through[j].waypoints[0], through[j].waypoints[-1],
+                       arc.waypoints[0], arc.waypoints[-1],
+                       dep.waypoints[0]]
+                xs = [q[0] for q in pts]
+                ys = [q[1] for q in pts]
+                spread = min(max(xs) - min(xs), max(ys) - min(ys))
+                assert spread < 0.51, (
+                    f'{kw}: {arm} through lane {j} shifts sideways between '
+                    f'approach, box and departure')
+
+
+def test_network_geometry_is_continuous():
+    """Every segment must start where its predecessor ends.
+
+    Includes the mixed case, where a junction with bays meets one without
+    and the road changes width — that join is tapered, not stepped.
+    """
+    for kw in ({}, {'left_bays': True}, {'left_bays': ('i0_0',)},
+               {'left_bays': ('i0_0',), 'ns_lanes': 2, 'ew_lanes': 2}):
+        net, _grid, _sp, _rec = build_world(Settings(cols=2, rows=2, **kw))
+        for seg in net.segments.values():
+            for succ in seg.successors:
+                ex, ey = seg.waypoints[-1]
+                sx, sy = succ.waypoints[0]
+                assert abs(ex - sx) < 0.51 and abs(ey - sy) < 0.51, (
+                    f'{kw}: {seg.seg_id} -> {succ.seg_id} does not join up')
+
+
+def test_departures_feed_through_lanes_not_the_bay():
+    """Traffic leaving a junction must not be routed into the next turn bay."""
+    net, grid, _sp, _rec = build_world(Settings(cols=2, rows=2,
+                                                left_bays=True))
+    downstream = grid[0][1]
+    bay_ids = {id(downstream.approaches(a)[0]) for a in 'NSEW'}
+    for dep in grid[0][0].s_departs:
+        for succ in dep.successors:
+            assert id(succ) not in bay_ids, (
+                f'{dep.seg_id} feeds directly into a left-turn bay')
+
+
 def test_bays_are_per_intersection():
     """A bay is built where it is needed, not network-wide."""
     net, grid, _sp, _rec = build_world(Settings(cols=2, rows=2,
