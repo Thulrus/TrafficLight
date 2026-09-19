@@ -26,7 +26,9 @@ them.
 | Keep-box-clear rule (toggle) | ✅ |
 | Tabbed UI, fixed-timestep loop | ✅ |
 | Test suite (physical invariants) | ✅ |
-| Multi-lane roads | partial — lanes exist; no lane changing |
+| Left-turn bays, per intersection | ✅ |
+| Lane choice by intended movement | ✅ |
+| Multi-lane roads | partial — no continuous lane changing |
 | Roundabouts / T-junctions | ⬜ |
 
 ## What was measured
@@ -78,6 +80,18 @@ out is more valuable than the rule.
 throughput on a single-lane approach and 19% on two lanes, where a yielding
 turner blocks the through traffic sharing its lane. Left-turn demand drives
 it: 129.8 -> 81.2 cars/min going from 10% to 60% left share.
+
+**Left-turn bays are the fix; the protected arrow usually is not.** At equal
+absolute demand with 60% of turning demand going left: shared lane 69.9
+cars/min at 28.4 s delay, turn bay 100.7 at 13.6 s, turn bay plus protected
+phase 61.8 at 49.0 s. Bays are per-intersection. Protected phasing now
+requires a bay, which is both the real-world dependency and what makes it
+work — it needs a lane it can hold at red without stopping through traffic.
+
+**Cars choose their lane on entering each link.** The lane used to be fixed
+at spawn and carried through every hop, so a car could never turn left
+anywhere if it started in the wrong lane — which makes a dedicated turn lane
+unreachable. There is still no continuous lane-changing model.
 
 **Protected left turns are still a net loss at ordinary demand.** Four
 phases double the cycle and halve each movement's green share: 117.2 -> 68.8

@@ -18,6 +18,7 @@
                 "asymmetric",
                 "arterial",
                 "gridlock",
+                "left_turns",
                 "incident",
                 "scheme_shootout"
             ]

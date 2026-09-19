@@ -76,6 +76,7 @@ Each preset poses a question whose answer is discoverable by running it:
 | Hysteresis loop | Cause a jam, remove the cause — does it retrace its path? |
 | Asymmetric demand | What does even green cost when demand is uneven? |
 | Green wave | When do signal offsets matter, and when are they noise? |
+| The left-turn problem | One lane, heavy left demand — what actually fixes it? |
 | Gridlock risk | Can a network deadlock with every driver behaving correctly? |
 | Incident | How far upstream does one blocked lane reach? |
 | Scheme shootout | Is there a single best control strategy? |
@@ -99,46 +100,51 @@ roughly a third off delay. The `Green wave` scenario ships in the third
 regime; shorten the spacing or lengthen the green and watch the benefit
 disappear in front of you.
 
-## Left turns
+## Left turns, and how to fix them
 
-Left turns are modelled two ways, and which you get is a setting.
+Left turns are the most interesting thing in this simulation, because a
+handful of cars can dominate a junction's behaviour.
 
 **Permissive (default).** The turn has no signal of its own. The driver must
 find an acceptable gap in oncoming traffic before committing — a real gap
 test against what is *approaching*, decided before the stop line, not merely
 a check that the junction is currently empty. The required gap varies per
-driver (a "critical gap" of about 2.6 s on average), so some accept turns
-others refuse.
+driver (a "critical gap" averaging ~2.6 s), so some accept turns others
+refuse.
 
-That waiting is not free, because a yielding left-turner blocks the lane
-behind it. Raising left-turn demand on a two-lane approach (3 seeds ×
-240 s, load 0.75):
+On a shared lane that waiting is not private: everything behind the turner
+waits too, so a queue forms that was caused by two or three cars.
 
-| Left-turn demand | Throughput |
-|---|---|
-| low (`left_turn_bias` 0.10) | 129.8/min |
-| default (0.25) | 117.5/min |
-| heavy (0.60) | 81.2/min |
+**A left-turn bay** gives turners their own lane. It is a per-intersection
+setting — real networks build a bay at the junction that has a problem, not
+everywhere — configurable from the Run tab for the whole grid, or from Tune
+for one selected intersection.
 
-**Protected (4-phase).** Left turns get their own phase and never conflict.
-It needs at least two lanes per direction, because lane 0 becomes a
-dedicated turn bay; with one lane it falls back to permissive and says so.
+**A protected phase** removes the conflict entirely with a dedicated left
+arrow. It requires a bay (a protected arrow without a turn lane is not a
+configuration anyone builds), and it costs: four phases double the cycle and
+halve every movement's share of green.
 
-Removing the conflict does not make it free — quite the opposite at ordinary
-demand, because four phases double the cycle and halve every movement's
-share of green:
+Measured at equal absolute demand, 3 seeds × 240 s, with 60% of turning
+demand going left:
 
-| Phasing | 2 lanes | 3 lanes |
+| Treatment | Throughput | Delay |
 |---|---|---|
-| permissive | **117.2/min**, 12.8 s | **167.9/min**, 13.8 s |
-| protected left | 68.8/min, 42.1 s | 104.1/min, 39.3 s |
+| shared lane, permissive | 69.9/min | 28.4 s |
+| **turn bay, permissive** | **100.7/min** | **13.6 s** |
+| turn bay + protected phase | 61.8/min | 49.0 s |
 
-So protected phasing is a trade, not an upgrade: it buys safety and
-predictability for left-turners at a substantial cost in capacity, and only
-pays when left-turn demand is heavy enough that permissive turners are
-blocking their approach outright.
+So the fix for a left-turn queue is usually the lane, not the arrow. The
+protected phase is a trade — it buys predictability for turners at a real
+cost to everyone else, and only pays when left-turn demand is heavy enough
+that even a bay cannot clear it. The `The left-turn problem` scenario sets
+this up to try.
 
-## Reading the charts## Reading the charts
+One simplification worth knowing: there is no continuous lane-changing
+model. Cars pick their lane when they enter each link, so a bay is modelled
+as a full-length dedicated lane rather than the short bay of a real junction.
+
+## Reading the charts## Reading the charts## Reading the charts
 
 - **Throughput** — served vs offered, as a trailing-window rate. When the blue
   line stops tracking the orange one, the network is refusing work.

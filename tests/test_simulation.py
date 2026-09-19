@@ -167,35 +167,15 @@ def test_offset_shifts_phase_and_is_reversible():
     assert ns.state == 'GREEN'
 
 
-def test_protected_left_uses_four_phases():
-    settings = Settings(phasing='protected_left', load=0.6,
-                        ns_lanes=2, ew_lanes=2)
+def test_protected_left_serves_its_own_phase():
+    """The left phase must green the bay's approach, not hold it at red."""
+    settings = Settings(phasing='protected_left', left_bays=True,
+                        load=0.7, left_turn_bias=0.5, seed=1)
     net, grid, _sp, _rec = build_world(settings)
     inter = grid[0][0]
     assert inter.phasing == 'protected_left'
-    assert len(inter.phase_manager.phases) == 4
-    # Left arcs must be signalised, not permissive.
     assert inter.n_left.signal_group is not None
-    # Lane 0 is the turn bay: it moves onto the left-turn signal group so the
-    # left phase can actually serve it.
-    assert inter.n_approaches[0].signal_group is inter.ns_left_signal
-    assert inter.n_approaches[1].signal_group is inter.ns_signal
 
-
-def test_protected_left_falls_back_without_a_turn_bay():
-    """One lane cannot be both a turn bay and a through lane."""
-    net, grid, _sp, _rec = build_world(
-        Settings(phasing='protected_left', ns_lanes=1, ew_lanes=1))
-    inter = grid[0][0]
-    assert inter.phasing == 'permissive'
-    assert len(inter.phase_manager.phases) == 2
-
-
-def test_protected_left_actually_serves_left_turns():
-    """The left phase must green its own approach, not hold it at red."""
-    net, grid, _sp, _rec = build_world(
-        Settings(phasing='protected_left', load=0.7, ns_lanes=2, ew_lanes=2,
-                 seed=1))
     seen = 0
     for _ in range(int(180 / DT)):
         net.update(DT)
@@ -369,6 +349,83 @@ def test_converging_movements_do_not_overlap():
         if i % 5 == 0:
             worst = min(worst, min_spacing(net))
     assert worst >= 2 * 5.0, f'cars overlapped at a merge ({worst:.1f}px)'
+
+
+# ── Left-turn bays and lane choice ─────────────────────────────────────────
+
+def test_bay_adds_a_dedicated_left_only_lane():
+    net, grid, _sp, _rec = build_world(Settings(left_bays=True))
+    inter = grid[0][0]
+    assert inter.left_bay and inter.bay == 1
+    # One more approach lane than through lanes.
+    assert len(inter.n_approaches) == inter.ns_lanes + 1
+    assert len(inter.n_departs) == inter.ns_lanes
+    # Lane 0 turns left and nothing else; through traffic uses the rest.
+    assert inter.lanes_for('N', 'E') == [0]          # left
+    assert 0 not in inter.lanes_for('N', 'S')        # straight
+    assert 0 not in inter.lanes_for('N', 'W')        # right
+
+
+def test_bays_are_per_intersection():
+    """A bay is built where it is needed, not network-wide."""
+    net, grid, _sp, _rec = build_world(Settings(cols=2, rows=2,
+                                                left_bays=('i0_0',)))
+    assert grid[0][0].left_bay
+    assert not grid[1][0].left_bay
+    assert not grid[1][1].left_bay
+
+
+def test_cars_choose_a_lane_that_serves_their_movement():
+    """Without lane choice a dedicated turn lane is unreachable.
+
+    The lane used to be fixed at spawn and carried through every hop, so a
+    car that started in a through lane could never turn left anywhere.
+    """
+    net, grid, _sp, _rec = build_world(
+        Settings(left_bays=True, left_turn_bias=0.6, load=0.8, seed=1))
+    bays = {id(i.approaches(arm)[0])
+            for col in grid for i in col for arm in 'NSEW'}
+    used_bay = 0
+    for _ in range(int(180 / DT)):
+        net.update(DT)
+        used_bay += sum(1 for c in net.cars
+                        if not c.route.finished
+                        and id(c.route.current) in bays)
+    assert used_bay > 0, 'no car ever reached a left-turn bay'
+
+
+def test_bay_keeps_left_turners_out_of_the_through_lane():
+    """The point of the bay: a yielding left-turner stops blocking traffic."""
+    def blocked_ticks(bays):
+        net, *_ = build_world(Settings(left_bays=bays, load=0.75,
+                                       left_turn_bias=0.6, seed=1))
+        total = 0
+        for _ in range(int(180 / DT)):
+            net.update(DT)
+            for car in net.cars:
+                if (car.motion == 'STOPPED'
+                        and hasattr(car.blocker, 'constraint')
+                        and car.blocker.constraint == 'CONFLICT'):
+                    total += 1
+        return total
+
+    assert blocked_ticks(True) < blocked_ticks(False)
+
+
+def test_protected_phasing_requires_a_bay():
+    """A protected arrow without a turn lane is not a real configuration."""
+    without = build_world(Settings(phasing='protected_left',
+                                   left_bays=False))[1][0][0]
+    assert without.phasing == 'permissive'
+    assert len(without.phase_manager.phases) == 2
+
+    with_bay = build_world(Settings(phasing='protected_left',
+                                    left_bays=True))[1][0][0]
+    assert with_bay.phasing == 'protected_left'
+    assert len(with_bay.phase_manager.phases) == 4
+    # The bay lane is the one the left phase greens.
+    assert with_bay.n_approaches[0].signal_group is with_bay.ns_left_signal
+    assert with_bay.n_approaches[1].signal_group is with_bay.ns_signal
 
 
 # ── Entry conditions ───────────────────────────────────────────────────────

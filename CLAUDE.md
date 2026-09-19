@@ -184,8 +184,14 @@ If you add a movement type, work out which of the three applies to it.
   dedicated turn bay). With one lane it falls back to permissive and says so
   via a toast — do not make that fallback silent. It also costs throughput at
   ordinary demand; that is the real trade-off, not a bug.
-- Multi-lane roads exist but there is no lane changing: a car keeps its spawn
-  lane for the whole trip.
+- There is no continuous lane-changing model. Cars pick a lane when they
+  enter each link, in `_plan_one_hop`: the movement is chosen first, then a
+  lane that serves it (least occupied of the candidates). A left-turn bay is
+  therefore a full-length dedicated lane, not a short bay.
+- Lane discipline lives in one place — the `_wire` call in `Intersection2` —
+  and `lanes_for()` derives from it. Do not restate the rules elsewhere.
+- Protected phasing requires a left-turn bay; without one it falls back to
+  permissive and the app says so.
 - `LANE_W` in `intersection2.py` is the single source of truth for lane
   geometry; `renderer.ROAD_HALF_W` derives from it. They were independent
   constants once and drifted, so every lane was drawn over its neighbour.

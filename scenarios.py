@@ -27,6 +27,8 @@ class Scenario:
 
     cols: int = 2
     rows: int = 2
+    left_turn_bias: float = 0.25
+    left_bays: object = False
     spacing: float = 380.0
     scheme: str = 'fixed'
     load: float = 0.65            # fraction of estimated network capacity
@@ -138,6 +140,24 @@ SCENARIOS: list[Scenario] = [
         cols=3, rows=3, spacing=300.0,
         load=1.25,
         exit_weights={'N': 1.0, 'S': 1.0, 'E': 1.6, 'W': 1.6},
+    ),
+    Scenario(
+        key='left_turns',
+        name='The left-turn problem',
+        question='One lane, and a third of the traffic wants to turn left. '
+                 'What actually fixes it?',
+        notes='Heavy left-turn demand on a shared lane: turners wait for a '
+              'gap in oncoming traffic and everything behind them waits too, '
+              'so the queue is caused by a handful of cars. Try the three '
+              'treatments from the Run tab and measure each from Compare. A '
+              'turn bay gives the turners their own lane and lifts '
+              'throughput sharply. Adding a protected phase on top removes '
+              'the conflict entirely — and is usually WORSE, because four '
+              'phases double the cycle and halve everyone else\'s green. '
+              'Select an intersection in Tune to give just that one a bay.',
+        cols=2, rows=2,
+        load=1.10,
+        left_turn_bias=0.60,
     ),
     Scenario(
         key='incident',

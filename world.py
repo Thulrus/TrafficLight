@@ -54,6 +54,11 @@ class Settings:
     # Raising it is the quickest way to see why protected phasing and
     # left-turn bays exist.
     left_turn_bias: float = 0.25
+    # Dedicated left-turn lanes.  True/False applies to the whole grid; a
+    # tuple of intersection ids ('i0_0', 'i1_0', ...) enables them only
+    # where they are needed, which is the realistic case — you build a turn
+    # bay at the junction that has a left-turn problem, not everywhere.
+    left_bays: object = False
     seed: int = 1
     scenario: str = 'free_flow'
 
@@ -104,6 +109,7 @@ class Settings:
             scheme=sc.scheme, load=sc.load, green_time=sc.green_time,
             ns_lanes=sc.ns_lanes, ew_lanes=sc.ew_lanes,
             wave_speed=sc.wave_speed, scenario=sc.key,
+            left_turn_bias=sc.left_turn_bias, left_bays=sc.left_bays,
             edge_multipliers=dict(sc.edge_multipliers),
             exit_weights=dict(sc.exit_weights) if sc.exit_weights else None,
         )
@@ -134,6 +140,7 @@ def build_world(settings: Settings) -> tuple[Network, list, list, Recorder]:
         ns_lanes=settings.ns_lanes,
         ew_lanes=settings.ew_lanes,
         phasing=settings.phasing,
+        left_bays=settings.left_bays,
     )
     grid, spawners = builder.build(
         net,

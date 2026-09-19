@@ -137,6 +137,32 @@ class App:
         for sp in self.spawners:
             sp.spawns_per_second = rate
 
+    def toggle_bay(self, inter_id: str) -> None:
+        """Add or remove a left-turn bay at one intersection.
+
+        Geometry, so it needs a rebuild — the same as changing lane counts.
+        A bool setting is promoted to the explicit id set on first use, so
+        'all' plus one exception is expressible.
+        """
+        current = self.settings.left_bays
+        if current is True:
+            ids = {i.inter_id for col in self.grid for i in col}
+        elif current is False:
+            ids = set()
+        else:
+            ids = set(current)
+
+        if inter_id in ids:
+            ids.discard(inter_id)
+            verb = 'Removed'
+        else:
+            ids.add(inter_id)
+            verb = 'Added'
+
+        self.settings = self.settings.copy(left_bays=tuple(sorted(ids)))
+        self.rebuild()
+        self.notify(f'{verb} left-turn bay at {inter_id} ({len(ids)} total)')
+
     def notify(self, msg: str) -> None:
         self.toast = msg
         self.toast_t = 2.5
@@ -189,6 +215,18 @@ class App:
             self.heatmap = v
         elif p == 'load':
             self.set_load(v)
+        elif p == 'left_bays':
+            self.settings = self.settings.copy(
+                left_bays=(v == 'all'))
+            self.rebuild()
+            self.notify(f'Left-turn bays: {v} (rebuilt)')
+        elif p == 'left_turn_bias':
+            self.settings = self.settings.copy(left_turn_bias=v)
+            for inter in self.network.intersections.values():
+                inter.turn_weights['left'] = v
+            self.notify(f'Left-turn demand: {v:.2f}')
+        elif p == 'toggle_bay':
+            self.toggle_bay(v)
         elif p == 'keep_box_clear':
             self.settings = self.settings.copy(keep_box_clear=v)
             self.network.keep_box_clear = v
@@ -216,8 +254,8 @@ class App:
             if actual != v:
                 # Protected phasing needs a dedicated turn bay; say so rather
                 # than silently running something else.
-                self.notify('Protected left needs 2+ lanes per direction — '
-                            'still permissive')
+                self.notify('Protected left needs a left-turn bay — '
+                            'enable "Left-turn bays" first')
             else:
                 self.notify(f'Phasing: {v} (rebuilt)')
         elif p in ('cols', 'rows', 'ns_lanes', 'ew_lanes'):

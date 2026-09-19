@@ -160,6 +160,11 @@ class RunPanel:
                                     ['permissive', 'protected_left'],
                                     0 if settings.phasing == 'permissive' else 1)
         self._keep = ToggleButton('Keep box clear', settings.keep_box_clear)
+        self._bays = CycleButton('Left-turn bays', ['none', 'all'],
+                                 1 if settings.left_bays is True else 0)
+        self._lefts = Slider('Left-turn demand', 0.05, 1.00,
+                             settings.left_turn_bias, fmt='{:.2f}',
+                             hint='Relative to straight-through movements')
         self._green = Slider('Green time', 5.0, 60.0, settings.green_time,
                              fmt='{:.0f}s')
         self._cols = Spinner('Columns', 1, 6, settings.cols)
@@ -191,8 +196,8 @@ class RunPanel:
                      _wrap_height(sc.notes, font, w - 8) + 10)
         y += self._q_h
 
-        for wd in (self._load, self._scheme, self._phasing, self._keep,
-                   self._green):
+        for wd in (self._load, self._scheme, self._phasing, self._bays,
+                   self._lefts, self._keep, self._green):
             y += wd.layout(x, y, w)
 
         y += self._hdr_setup.layout(x, y, w)
@@ -220,8 +225,8 @@ class RunPanel:
         y += 2
         _text_block(surf, font, sc.notes, x + 4, y, w - 8, _TEXT_DIM)
 
-        for wd in (self._load, self._scheme, self._phasing, self._keep,
-                   self._green):
+        for wd in (self._load, self._scheme, self._phasing, self._bays,
+                   self._lefts, self._keep, self._green):
             wd.draw(surf, font)
         self._hdr_setup.draw(surf, font)
         if not self._hdr_setup.collapsed:
@@ -247,6 +252,10 @@ class RunPanel:
             out.append(Change('global', 'set_scheme', self._scheme.value))
         if self._phasing.handle_event(event):
             out.append(Change('global', 'set_phasing', self._phasing.value))
+        if self._bays.handle_event(event):
+            out.append(Change('global', 'left_bays', self._bays.value))
+        if self._lefts.handle_event(event):
+            out.append(Change('global', 'left_turn_bias', self._lefts.value))
         if self._keep.handle_event(event):
             out.append(Change('global', 'keep_box_clear', self._keep.state))
         if self._green.handle_event(event):
@@ -530,6 +539,7 @@ class AppPanel:
         self.run = RunPanel(settings)
         self.charts = ChartsPanel()
         self.corridor = CorridorPanel(settings.wave_speed)
+        self._bay_btn = ToggleButton('Left-turn bay', False)
         self.compare = ComparePanel()
 
         from ui2 import IntersectionPanel, SpawnerPanel, CarPanel
@@ -636,6 +646,17 @@ class AppPanel:
             self.corridor.draw(s, f, x, w, grid)
             y += h + 6
             if self.selected_inter is not None:
+                self._bay_btn.label = (
+                    f'Left-turn bay at {self.selected_inter.inter_id}')
+                self._bay_btn.state = bool(self.selected_inter.left_bay)
+                y += self._bay_btn.layout(x, y, w) + 2
+                self._bay_btn.draw(s, f)
+                y += _text_block(
+                    s, f,
+                    'Rebuilds the network. A bay gives left-turners their own '
+                    'lane so they stop blocking through traffic, and is '
+                    'required before protected phasing will engage.',
+                    x + 4, y, w - 8) + 6
                 y += self.inter_pn.layout(x, y, w)
                 self.inter_pn.draw(s, f, network)
             elif self.selected_spawner is not None:
@@ -713,6 +734,9 @@ class AppPanel:
         if tab == 'Tune':
             out = self.corridor.handle_event(event)
             if self.selected_inter is not None:
+                if self._bay_btn.handle_event(event):
+                    out.append(Change('global', 'toggle_bay',
+                                      self.selected_inter.inter_id))
                 out += self.inter_pn.handle_event(event)
             elif self.selected_spawner is not None:
                 out += self.spawn_pn.handle_event(event)

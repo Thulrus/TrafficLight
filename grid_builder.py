@@ -46,54 +46,52 @@ def _exit_blocked(inter, arm: str, exit_arm: str, lane: int) -> bool:
     return bool(getattr(box, 'blocked', False) or getattr(dep, 'blocked', False))
 
 
-def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
+def _plan_one_hop(inter, arm: str, lane: int | None = None,
+                  network=None) -> list:
     """Plan a single intersection traversal.
 
-    Returns ``[entry_ap, box_seg, dep_seg]`` for the chosen move, or ``[]``
-    when all weighted exits are zero (car cannot proceed).
+    Returns ``[approach_seg, box_seg, dep_seg]`` for the chosen move, or
+    ``[]`` when every weighted exit is closed.
 
-    Lane discipline:
-      - Lane 0 (innermost) may go straight OR turn left.
-      - Lane n-1 (outermost) may go straight OR turn right.
-      - Middle lanes: straight only.
-      - Single-lane (n==1): all moves allowed.
+    ``lane`` is the approach lane the car is already committed to.  Pass
+    ``None`` when it has not yet entered the approach — then the movement is
+    chosen first and the lane is chosen to serve it.
 
-    Under protected-left phasing lane 0 becomes a *dedicated* turn bay: it
-    may only turn left.  Without that, straight traffic sharing lane 0 queues
-    behind left-turners holding for their own phase, and the junction loses
-    most of its capacity — which is exactly why real protected phasing comes
-    with a turn bay rather than being a pure signal-timing change.
+    That ordering is the whole point.  Previously the lane was fixed at spawn
+    and carried through every hop, so a car in the wrong lane could never
+    turn left anywhere, ever — which makes a dedicated turn lane useless,
+    because nothing can get into it.  Cars now pick their lane on entering
+    each link, which is a coarse stand-in for lane changing: the choice is
+    made once, at the link boundary, rather than continuously.
 
-    Weights are read from ``inter.exit_weights`` **at call time**, so live
-    changes take effect for any car that hasn't yet committed to this hop.
+    Among lanes that serve the chosen movement the least occupied wins, so
+    traffic spreads across parallel lanes instead of stacking into one.
+
+    Weights are read from ``inter.exit_weights`` and ``inter.turn_weights``
+    at call time, so live changes take effect for any car that has not yet
+    committed to this hop.
     """
-    n_lanes      = inter.ns_lanes if arm in ('N', 'S') else inter.ew_lanes
     straight_arm = _OPPOSITE[arm]
     left_arm     = _LEFT_EXIT[arm]
     right_arm    = _RIGHT_EXIT[arm]
 
-    # Dedicated left-turn bay when lefts are protected and a bay exists.
-    protected = (getattr(inter, 'phasing', 'permissive') == 'protected_left'
-                 and n_lanes > 1)
-    may_go_straight = not (protected and lane == 0)
-
     possible: dict[str, float] = {}
-    for exit_arm, permitted in (
-        (straight_arm, may_go_straight),
-        (left_arm,     lane == 0),
-        (right_arm,    lane == n_lanes - 1),
-    ):
-        if permitted:
-            turn = _TURN_TYPE[(arm, exit_arm)]
-            w = (inter.exit_weights.get(exit_arm, 1.0)
-                 * inter.turn_weights.get(turn, 1.0))
-            if w > 0.0:
-                possible[exit_arm] = w
+    for exit_arm in (straight_arm, left_arm, right_arm):
+        lanes = inter.lanes_for(arm, exit_arm)
+        if not lanes:
+            continue
+        if lane is not None and lane not in lanes:
+            continue
+        turn = _TURN_TYPE[(arm, exit_arm)]
+        w = (inter.exit_weights.get(exit_arm, 1.0)
+             * inter.turn_weights.get(turn, 1.0))
+        if w > 0.0:
+            possible[exit_arm] = w
 
     # Drivers route around a closed lane rather than queueing into it, so an
     # incident redistributes demand instead of simply deadlocking the grid.
     open_exits = {a: w for a, w in possible.items()
-                  if not _exit_blocked(inter, arm, a, lane)}
+                  if not _exit_blocked(inter, arm, a, lane or 0)}
     if open_exits:
         possible = open_exits
 
@@ -110,32 +108,32 @@ def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
             exit_arm = a
             break
 
-    turn = _TURN_TYPE[(arm, exit_arm)]
-    n_exit_lanes = inter.ns_lanes if exit_arm in ('N', 'S') else inter.ew_lanes
+    aps = inter.approaches(arm)
+    if lane is None:
+        choices = inter.lanes_for(arm, exit_arm) or [0]
+        lane = _least_occupied(aps, choices, network)
 
-    _straights = {'N': inter.n_straights, 'S': inter.s_straights,
-                  'E': inter.e_straights, 'W': inter.w_straights}
-    _departs   = {'N': inter.n_departs,   'S': inter.s_departs,
-                  'E': inter.e_departs,   'W': inter.w_departs}
-    _lefts     = {'N': inter.n_left,  'S': inter.s_left,
-                  'E': inter.e_left,  'W': inter.w_left}
-    _rights    = {'N': inter.n_right, 'S': inter.s_right,
-                  'E': inter.e_right, 'W': inter.w_right}
-
-    if turn == 'straight':
-        box_seg = _straights[arm][lane]
-        dep_seg = _departs[exit_arm][lane]
-    elif turn == 'left':
-        box_seg = _lefts[arm]
-        dep_seg = _departs[exit_arm][0]
-    else:  # right
-        box_seg = _rights[arm]
-        dep_seg = _departs[exit_arm][n_exit_lanes - 1]
-
-    return [entry_ap, box_seg, dep_seg]
+    box, dep = inter.path_for(arm, exit_arm, lane)
+    return [aps[lane], box, dep]
 
 
-def _make_route_extender(ap_info: dict):
+def _least_occupied(approaches, lane_indices: list[int], network) -> int:
+    """Pick the emptiest of the candidate lanes, breaking ties randomly."""
+    if len(lane_indices) == 1 or network is None:
+        return random.choice(lane_indices)
+    best: list[int] = []
+    best_n = None
+    for i in lane_indices:
+        entry = network.seg_index.get(id(approaches[i]))
+        n = len(entry[2]) if entry else 0
+        if best_n is None or n < best_n:
+            best_n, best = n, [i]
+        elif n == best_n:
+            best.append(i)
+    return random.choice(best)
+
+
+def _make_route_extender(ap_info: dict, network=None):
     """Return a shared route-extension callable for all spawners in a grid.
 
     The returned function is stored on each ``Route.extender``.  It is called
@@ -157,21 +155,20 @@ def _make_route_extender(ap_info: dict):
     """
     def _extend(seg) -> list:
         if seg.seg_id in ap_info:
-            # Approach → plan this intersection's box + departure right now.
+            # Approach → the lane is already committed; plan the movement.
             inter, arm, lane = ap_info[seg.seg_id]
-            hop = _plan_one_hop(seg, inter, arm, lane)
+            hop = _plan_one_hop(inter, arm, lane, network)
             # hop = [ap, box, dep]; strip 'ap' (already in the route).
             return hop[1:] if len(hop) > 1 else []
-        else:
-            # Departure → bridge to the next intersection.
-            if not seg.successors:
-                return []
-            next_ap = seg.successors[0]
-            if next_ap.seg_id not in ap_info:
-                return []
-            inter, arm, lane = ap_info[next_ap.seg_id]
-            hop = _plan_one_hop(next_ap, inter, arm, lane)
-            return hop if hop else []
+        # Departure or entry stub → bridge to the next intersection, and pick
+        # the approach lane that serves the movement we are about to make.
+        if not seg.successors:
+            return []
+        next_ap = seg.successors[0]
+        if next_ap.seg_id not in ap_info:
+            return []
+        inter, arm, _lane = ap_info[next_ap.seg_id]
+        return _plan_one_hop(inter, arm, None, network)
     return _extend
 
 
@@ -185,7 +182,7 @@ def _plan_one_route(entry_ap, ap_info: dict) -> list:
     cur_ap = entry_ap
     while cur_ap is not None and cur_ap.seg_id in ap_info:
         inter, arm, lane = ap_info[cur_ap.seg_id]
-        hop = _plan_one_hop(cur_ap, inter, arm, lane)
+        hop = _plan_one_hop(inter, arm, lane)
         if not hop:
             break
         segs.extend(hop)
@@ -224,7 +221,12 @@ class GridBuilder:
         ns_lanes: int      = 1,
         ew_lanes: int      = 1,
         phasing: str       = 'permissive',
+        left_bays: object  = False,
     ):
+        # ``left_bays`` is either a bool (all intersections) or a collection
+        # of intersection ids.  Turn bays are worth enabling where left-turn
+        # demand is heavy, which is rarely the whole network.
+        self.left_bays   = left_bays
         self.phasing     = phasing
         self.cols        = cols
         self.rows        = rows
@@ -244,6 +246,12 @@ class GridBuilder:
     # ------------------------------------------------------------------
     # Build
     # ------------------------------------------------------------------
+
+    def left_bay_for(self, inter_id: str) -> bool:
+        """Whether this intersection gets dedicated left-turn lanes."""
+        if isinstance(self.left_bays, bool):
+            return self.left_bays
+        return inter_id in (self.left_bays or ())
 
     def build(
         self,
@@ -280,6 +288,7 @@ class GridBuilder:
                     ns_lanes=self.ns_lanes,
                     ew_lanes=self.ew_lanes,
                     phasing=self.phasing,
+                    left_bay=self.left_bay_for(f'i{c}_{r}'),
                 )
                 # Green-wave offset: col 0 is farthest into NS-green
                 # (will finish first → EW green starts there first).
@@ -319,7 +328,7 @@ class GridBuilder:
         # reading live exit_weights at that exact moment.  Any weight change
         # takes effect for every car that hasn't yet reached the stop line.
         spawners: list[Spawner] = []
-        _ext = _make_route_extender(ap_info)  # shared by all spawners
+        _ext = _make_route_extender(ap_info, network)  # shared by all spawners
 
         def _make_stub(sp_id: str, approach: LaneSegment) -> LaneSegment:
             """Create a full-spacing entry road leading into an edge approach.
@@ -366,21 +375,21 @@ class GridBuilder:
         # W edge → travelling east
         for r in range(self.rows):
             for lane in range(self.ew_lanes):
-                _add(f'sp_W{r}_L{lane}', grid[0][r].w_approaches[lane])
+                _add(f'sp_W{r}_L{lane}', grid[0][r].through_approaches('W')[lane])
 
         # E edge → travelling west
         for r in range(self.rows):
             for lane in range(self.ew_lanes):
-                _add(f'sp_E{r}_L{lane}', grid[self.cols - 1][r].e_approaches[lane])
+                _add(f'sp_E{r}_L{lane}', grid[self.cols - 1][r].through_approaches('E')[lane])
 
         # N edge → travelling south
         for c in range(self.cols):
             for lane in range(self.ns_lanes):
-                _add(f'sp_N{c}_L{lane}', grid[c][0].n_approaches[lane])
+                _add(f'sp_N{c}_L{lane}', grid[c][0].through_approaches('N')[lane])
 
         # S edge → travelling north
         for c in range(self.cols):
             for lane in range(self.ns_lanes):
-                _add(f'sp_S{c}_L{lane}', grid[c][self.rows - 1].s_approaches[lane])
+                _add(f'sp_S{c}_L{lane}', grid[c][self.rows - 1].through_approaches('S')[lane])
 
         return grid, spawners

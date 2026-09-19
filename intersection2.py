@@ -60,6 +60,7 @@ class Intersection2:
         saturation: float     = 15.0,  # demand_responsive saturation
         phasing: str          = 'permissive',  # 'permissive' | 'protected_left'
         offset: float         = 0.0,   # coordination offset, seconds
+        left_bay: bool        = False, # dedicated left-turn lane on each arm
     ):
         self.inter_id = inter_id
         self.cx, self.cy = cx, cy
@@ -88,8 +89,24 @@ class Intersection2:
         b, p = box_half, inter_id
         top, bottom = cy - arm_length, cy + arm_length
         left, right  = cx - arm_length, cx + arm_length
+        # Through/departure lanes.
         ns_off = _offsets(self.ns_lanes)
         ew_off = _offsets(self.ew_lanes)
+
+        # A left-turn bay is an EXTRA lane on the approach only, inboard of
+        # the through lanes, which is why approaches and departures no longer
+        # share an offset list.  Without it, left-turners queue in the same
+        # lane as through traffic and block it while they wait for a gap —
+        # the single biggest source of avoidable delay in this model.
+        #
+        # Modelled as a full-length dedicated lane rather than the short bay
+        # of real junctions, because there is no lane-changing model: cars
+        # choose their lane when they enter the link (see _plan_one_hop), so
+        # the lane has to exist for the whole link for them to sit in it.
+        self.left_bay = bool(left_bay)
+        self.bay = 1 if self.left_bay else 0
+        ns_ap_off = _offsets(self.ns_lanes + self.bay)
+        ew_ap_off = _offsets(self.ew_lanes + self.bay)
 
         # ── Approach segments (right-hand directional offsets) ────────────
         # SB (N approach): west of center   x = cx - off
@@ -97,28 +114,28 @@ class Intersection2:
             LaneSegment(f'{p}_n_approach_{i}',
                         [(cx - o, top), (cx - o, cy - b)],
                         stop_line_dist=(cy - b) - top)
-            for i, o in enumerate(ns_off)
+            for i, o in enumerate(ns_ap_off)
         ]
         # NB (S approach): east of center   x = cx + off
         self.s_approaches: list[LaneSegment] = [
             LaneSegment(f'{p}_s_approach_{i}',
                         [(cx + o, bottom), (cx + o, cy + b)],
                         stop_line_dist=bottom - (cy + b))
-            for i, o in enumerate(ns_off)
+            for i, o in enumerate(ns_ap_off)
         ]
         # WB (E approach): north of center  y = cy - off
         self.e_approaches: list[LaneSegment] = [
             LaneSegment(f'{p}_e_approach_{i}',
                         [(right, cy - o), (cx + b, cy - o)],
                         stop_line_dist=right - (cx + b))
-            for i, o in enumerate(ew_off)
+            for i, o in enumerate(ew_ap_off)
         ]
         # EB (W approach): south of center  y = cy + off
         self.w_approaches: list[LaneSegment] = [
             LaneSegment(f'{p}_w_approach_{i}',
                         [(left, cy + o), (cx - b, cy + o)],
                         stop_line_dist=(cx - b) - left)
-            for i, o in enumerate(ew_off)
+            for i, o in enumerate(ew_ap_off)
         ]
         self.n_approach = self.n_approaches[0]
         self.s_approach = self.s_approaches[0]
@@ -156,21 +173,30 @@ class Intersection2:
         self.e_depart = self.e_departs[0]
 
         # ── Box straight segments (per lane, maintain directional offsets) ────
+        # Each straight arc joins approach through-lane (bay + j) to
+        # departure lane j; with a bay present those sit one lane apart, so
+        # the arc takes up the small lateral shift inside the box.
+        _nsa = lambda j: ns_ap_off[self.bay + j]
+        _ewa = lambda j: ew_ap_off[self.bay + j]
         self.n_straights: list[LaneSegment] = [
-            LaneSegment(f'{p}_n_straight_{i}', [(cx - o, cy - b), (cx - o, cy + b)])
-            for i, o in enumerate(ns_off)
+            LaneSegment(f'{p}_n_straight_{j}',
+                        [(cx - _nsa(j), cy - b), (cx - o, cy + b)])
+            for j, o in enumerate(ns_off)
         ]
         self.s_straights: list[LaneSegment] = [
-            LaneSegment(f'{p}_s_straight_{i}', [(cx + o, cy + b), (cx + o, cy - b)])
-            for i, o in enumerate(ns_off)
+            LaneSegment(f'{p}_s_straight_{j}',
+                        [(cx + _nsa(j), cy + b), (cx + o, cy - b)])
+            for j, o in enumerate(ns_off)
         ]
         self.e_straights: list[LaneSegment] = [
-            LaneSegment(f'{p}_e_straight_{i}', [(cx + b, cy - o), (cx - b, cy - o)])
-            for i, o in enumerate(ew_off)
+            LaneSegment(f'{p}_e_straight_{j}',
+                        [(cx + b, cy - _ewa(j)), (cx - b, cy - o)])
+            for j, o in enumerate(ew_off)
         ]
         self.w_straights: list[LaneSegment] = [
-            LaneSegment(f'{p}_w_straight_{i}', [(cx - b, cy + o), (cx + b, cy + o)])
-            for i, o in enumerate(ew_off)
+            LaneSegment(f'{p}_w_straight_{j}',
+                        [(cx - b, cy + _ewa(j)), (cx + b, cy + o)])
+            for j, o in enumerate(ew_off)
         ]
         # Backward-compat aliases
         self.n_straight = self.n_straights[0]
@@ -180,8 +206,12 @@ class Intersection2:
 
         # Shorthand for innermost / outermost lane lateral offsets.
         # Left turns use lane 0 (innermost); right turns use lane n-1 (outermost).
-        ni = ns_off[0];  no = ns_off[-1]   # NS inner / outer offset
-        ei = ew_off[0];  eo = ew_off[-1]   # EW inner / outer offset
+        # Approach side: innermost lane is the bay when there is one.
+        nia = ns_ap_off[0];  noa = ns_ap_off[-1]
+        eia = ew_ap_off[0];  eoa = ew_ap_off[-1]
+        # Departure side keeps the through-lane offsets.
+        ni = ns_off[0];  no = ns_off[-1]
+        ei = ew_off[0];  eo = ew_off[-1]
 
         # ── Left-turn arcs (driver's left) ──────────────────────────────
         # Each arc is a 3-point quadratic spline whose control point sits at the
@@ -189,30 +219,30 @@ class Intersection2:
         #
         # n_left: SB (N arm, lane 0, x = cx-ni) → EB (E depart, lane 0, y = cy+ei)
         self.n_left  = LaneSegment(f'{p}_n_left',
-            [(cx - ni, cy - b), (cx - ni, cy + ei), (cx + b, cy + ei)])
+            [(cx - nia, cy - b), (cx - nia, cy + ei), (cx + b, cy + ei)])
         # s_left: NB (S arm, lane 0, x = cx+ni) → WB (W depart, lane 0, y = cy-ei)
         self.s_left  = LaneSegment(f'{p}_s_left',
-            [(cx + ni, cy + b), (cx + ni, cy - ei), (cx - b, cy - ei)])
+            [(cx + nia, cy + b), (cx + nia, cy - ei), (cx - b, cy - ei)])
         # e_left: WB (E arm, lane 0, y = cy-ei) → NB (N depart, lane 0, x = cx+ni)
         self.e_left  = LaneSegment(f'{p}_e_left',
-            [(cx + b, cy - ei), (cx + ni, cy - ei), (cx + ni, cy - b)])
+            [(cx + b, cy - eia), (cx + ni, cy - eia), (cx + ni, cy - b)])
         # w_left: EB (W arm, lane 0, y = cy+ei) → SB (S depart, lane 0, x = cx-ni)
         self.w_left  = LaneSegment(f'{p}_w_left',
-            [(cx - b, cy + ei), (cx - ni, cy + ei), (cx - ni, cy + b)])
+            [(cx - b, cy + eia), (cx - ni, cy + eia), (cx - ni, cy + b)])
 
         # ── Right-turn arcs (driver's right) ─────────────────────────────
         # n_right: SB (N arm, lane n-1, x = cx-no) → WB (W depart, lane n-1, y = cy-eo)
         self.n_right = LaneSegment(f'{p}_n_right',
-            [(cx - no, cy - b), (cx - no, cy - eo), (cx - b, cy - eo)])
+            [(cx - noa, cy - b), (cx - noa, cy - eo), (cx - b, cy - eo)])
         # s_right: NB (S arm, lane n-1, x = cx+no) → EB (E depart, lane n-1, y = cy+eo)
         self.s_right = LaneSegment(f'{p}_s_right',
-            [(cx + no, cy + b), (cx + no, cy + eo), (cx + b, cy + eo)])
+            [(cx + noa, cy + b), (cx + noa, cy + eo), (cx + b, cy + eo)])
         # e_right: WB (E arm, lane n-1, y = cy-eo) → SB (S depart, lane n-1, x = cx-no)
         self.e_right = LaneSegment(f'{p}_e_right',
-            [(cx + b, cy - eo), (cx - no, cy - eo), (cx - no, cy + b)])
+            [(cx + b, cy - eoa), (cx - no, cy - eoa), (cx - no, cy + b)])
         # w_right: EB (W arm, lane n-1, y = cy+eo) → NB (N depart, lane n-1, x = cx+no)
         self.w_right = LaneSegment(f'{p}_w_right',
-            [(cx - b, cy + eo), (cx + no, cy + eo), (cx + no, cy - b)])
+            [(cx - b, cy + eoa), (cx + no, cy + eoa), (cx + no, cy - b)])
 
         # ── Colour hints ─────────────────────────────────────────────────
         for seg in (*self.n_approaches, *self.s_approaches,
@@ -228,31 +258,29 @@ class Intersection2:
             seg.color_tag = 'turn'
 
         # ── Successor links ──────────────────────────────────────────────
-        # Lane discipline: only the innermost approach lane (0) feeds the left-turn
-        # arc; only the outermost (n-1) feeds the right-turn arc; all lanes go
-        # straight.  For single-lane arms lane 0 == lane n-1 so all moves apply.
-        n = self.ns_lanes
-        for i, ap in enumerate(self.n_approaches):
-            succs = [self.n_straights[i]]
-            if i == 0:     succs.append(self.n_left)
-            if i == n - 1: succs.append(self.n_right)
-            ap.successors = succs
-        for i, ap in enumerate(self.s_approaches):
-            succs = [self.s_straights[i]]
-            if i == 0:     succs.append(self.s_left)
-            if i == n - 1: succs.append(self.s_right)
-            ap.successors = succs
-        m = self.ew_lanes
-        for i, ap in enumerate(self.e_approaches):
-            succs = [self.e_straights[i]]
-            if i == 0:     succs.append(self.e_left)
-            if i == m - 1: succs.append(self.e_right)
-            ap.successors = succs
-        for i, ap in enumerate(self.w_approaches):
-            succs = [self.w_straights[i]]
-            if i == 0:     succs.append(self.w_left)
-            if i == m - 1: succs.append(self.w_right)
-            ap.successors = succs
+        # Lane discipline.  Without a bay: lane 0 (innermost) may go straight
+        # or turn left, lane n-1 may go straight or turn right, and a
+        # single-lane arm may do everything.  With a bay: lane 0 is the bay
+        # and turns left ONLY — letting through traffic share it would defeat
+        # the point of building it.
+        def _wire(approaches, straights, left_arc, right_arc):
+            n_through = len(straights)
+            for i, ap in enumerate(approaches):
+                if self.bay and i == 0:
+                    ap.successors = [left_arc]
+                    continue
+                j = i - self.bay
+                succs = [straights[j]]
+                if not self.bay and j == 0:
+                    succs.append(left_arc)
+                if j == n_through - 1:
+                    succs.append(right_arc)
+                ap.successors = succs
+
+        _wire(self.n_approaches, self.n_straights, self.n_left, self.n_right)
+        _wire(self.s_approaches, self.s_straights, self.s_left, self.s_right)
+        _wire(self.e_approaches, self.e_straights, self.e_left, self.e_right)
+        _wire(self.w_approaches, self.w_straights, self.w_left, self.w_right)
 
         # Straights exit to their matching departure lane.
         for i, seg in enumerate(self.n_straights): seg.successors = [self.s_departs[i]]
@@ -295,18 +323,20 @@ class Intersection2:
         self.ns_left_signal = SignalGroup(f'{p}_ns_left')
         self.ew_left_signal = SignalGroup(f'{p}_ew_left')
 
-        # Protected phasing needs a dedicated turn bay, so it requires at
-        # least two lanes per direction.  With a single lane the left-turn
-        # signal and the through signal would have to govern the same piece
-        # of road at the same time, and the junction loses ~95% of its
-        # capacity as through traffic queues behind held left-turners.
-        can_protect = phasing == 'protected_left' and (self.ns_lanes > 1
-                                                       and self.ew_lanes > 1)
+        # Protected phasing requires a dedicated left-turn lane, and that is
+        # exactly what a bay is.  Without one, the left-turn signal and the
+        # through signal would have to govern the same piece of road at the
+        # same time: through traffic would queue behind left-turners held for
+        # their own phase, and the junction would lose most of its capacity.
+        #
+        # This is the real-world dependency too — a protected left arrow
+        # without a turn bay is not a configuration traffic engineers build.
+        can_protect = phasing == 'protected_left' and self.left_bay
         self.phasing = 'protected_left' if can_protect else 'permissive'
 
         if can_protect:
-            # Lane 0 of every approach becomes the turn bay and moves onto the
-            # left-turn signal group; the remaining lanes keep the through
+            # Lane 0 of every approach is the bay; it moves onto the
+            # left-turn signal group while the through lanes keep the main
             # signal.  Without splitting the approach this way the left phase
             # would hold its own traffic at a red approach and never serve it.
             for group, aps, arcs in (
@@ -426,6 +456,29 @@ class Intersection2:
         ('W', 'E'): 'straight', ('W', 'S'): 'left',  ('W', 'N'): 'right',
     }
 
+    def approaches(self, arm: str) -> list:
+        """All approach lanes on *arm*, innermost (the bay, if any) first."""
+        return getattr(self, f'{arm.lower()}_approaches')
+
+    def through_approaches(self, arm: str) -> list:
+        """Approach lanes that carry through traffic (excludes the bay)."""
+        return self.approaches(arm)[self.bay:]
+
+    def lanes_for(self, arm: str, exit_arm: str) -> list[int]:
+        """Indices of the approach lanes on *arm* that may take this exit.
+
+        Derived from the wiring rather than restated, so lane discipline is
+        defined in exactly one place.
+        """
+        turn = self._TURN_OF[(arm, exit_arm)]
+        aps = self.approaches(arm)
+        if turn == 'straight':
+            targets = set(map(id, getattr(self, f'{arm.lower()}_straights')))
+        else:
+            targets = {id(getattr(self, f'{arm.lower()}_{turn}'))}
+        return [i for i, ap in enumerate(aps)
+                if any(id(sc) in targets for sc in ap.successors)]
+
     def path_for(self, arm: str, exit_arm: str, lane: int = 0):
         """Return (box_segment, departure_segment) for one movement.
 
@@ -434,12 +487,16 @@ class Intersection2:
         """
         turn = self._TURN_OF[(arm, exit_arm)]
         low = arm.lower()
-        if turn == 'straight':
-            box = getattr(self, f'{low}_straights')[lane]
-        else:
-            box = getattr(self, f'{low}_{turn}')
         deps = getattr(self, f'{exit_arm.lower()}_departs')
-        return box, deps[min(lane, len(deps) - 1)]
+        if turn == 'straight':
+            # Approach lane index includes the bay; through arcs do not.
+            j = max(0, lane - self.bay)
+            straights = getattr(self, f'{low}_straights')
+            j = min(j, len(straights) - 1)
+            return straights[j], deps[min(j, len(deps) - 1)]
+        box = getattr(self, f'{low}_{turn}')
+        # Turns always exit to the innermost (left) or outermost (right) lane.
+        return box, (deps[0] if turn == 'left' else deps[-1])
 
     # ── Per-frame update ─────────────────────────────────────────────────
     def update(self, dt: float) -> None:
