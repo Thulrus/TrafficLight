@@ -75,21 +75,41 @@ Each preset poses a question whose answer is discoverable by running it:
 
 ## Green waves are conditional
 
-Coordinating signal offsets along a corridor is famously valuable, but it is
-only valuable under a condition that is easy to miss. Measured on a 5-junction
-corridor (2 seeds × 240 s, delay in seconds):
+Coordinating signal offsets along a corridor is famously valuable, but only
+under a condition that is easy to miss. Measured on the 5-junction corridor
+(3 seeds x 300 s after warmup, mean delay in seconds):
 
-| Junction travel time as % of cycle | Best wave | Synced | Spread |
+| Junction travel time as % of cycle | Synced | Best wave | Spread |
 |---|---|---|---|
-| 6% (340 px spacing, 18 s green) | 40.9 | 42.2 | **4%** — noise |
-| 17% (900 px, 18 s green) | 28.7 | 32.2 | 16% |
-| 26% (900 px, 10 s green) | **12.6** | 26.7 | **111%** |
+| 6% (340 px spacing, 18 s green) | 41.0 | 40.9 | **3%** — noise |
+| 17% (900 px, 18 s green) | 30.3 | 23.5 | 34% |
+| 26% (900 px, 10 s green) | 20.0 | **15.5** | 39% |
 
 When green is a wide share of a short cycle and blocks are short, arriving at
-the "wrong" moment costs almost nothing and offsets do not pay. When travel
-time between junctions approaches the cycle length, a tuned wave more than
-halves delay. The `Green wave` scenario is set up in the third regime; shorten
-the spacing and the benefit disappears in front of you.
+the "wrong" moment costs almost nothing and offsets do not pay at all. As
+travel time between junctions grows against the cycle, a tuned wave takes
+roughly a third off delay. The `Green wave` scenario ships in the third
+regime; shorten the spacing or lengthen the green and watch the benefit
+disappear in front of you.
+
+## Protected left turns cost more than they look
+
+Giving left turns their own phase removes the conflict entirely, so it sounds
+like a straight improvement. It is not. Four phases instead of two doubles the
+cycle (45 s to 90 s) and halves every movement's share of green, and the extra
+two clearance intervals add lost time on top. Measured at load 0.7, 2 lanes
+per direction:
+
+| Phasing | Through-green share | Throughput | Delay |
+|---|---|---|---|
+| permissive (2-phase) | 40% | 149.4/min | 11.7 s |
+| protected left (4-phase) | 20% | 66.9/min | 45.0 s |
+
+Protected phasing only pays when left-turn demand is heavy enough that
+permissive left-turners block their approach outright. It also requires at
+least two lanes per direction, because lane 0 becomes a dedicated turn bay —
+with a single lane the held left-turners queue the through traffic behind
+them and the junction loses almost all its capacity.
 
 ## Reading the charts
 

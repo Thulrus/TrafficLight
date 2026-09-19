@@ -166,12 +166,41 @@ def test_offset_shifts_phase_and_is_reversible():
 
 
 def test_protected_left_uses_four_phases():
-    settings = Settings(phasing='protected_left', load=0.6)
+    settings = Settings(phasing='protected_left', load=0.6,
+                        ns_lanes=2, ew_lanes=2)
     net, grid, _sp, _rec = build_world(settings)
-    pm = grid[0][0].phase_manager
-    assert len(pm.phases) == 4
+    inter = grid[0][0]
+    assert inter.phasing == 'protected_left'
+    assert len(inter.phase_manager.phases) == 4
     # Left arcs must be signalised, not permissive.
-    assert grid[0][0].n_left.signal_group is not None
+    assert inter.n_left.signal_group is not None
+    # Lane 0 is the turn bay: it moves onto the left-turn signal group so the
+    # left phase can actually serve it.
+    assert inter.n_approaches[0].signal_group is inter.ns_left_signal
+    assert inter.n_approaches[1].signal_group is inter.ns_signal
+
+
+def test_protected_left_falls_back_without_a_turn_bay():
+    """One lane cannot be both a turn bay and a through lane."""
+    net, grid, _sp, _rec = build_world(
+        Settings(phasing='protected_left', ns_lanes=1, ew_lanes=1))
+    inter = grid[0][0]
+    assert inter.phasing == 'permissive'
+    assert len(inter.phase_manager.phases) == 2
+
+
+def test_protected_left_actually_serves_left_turns():
+    """The left phase must green its own approach, not hold it at red."""
+    net, grid, _sp, _rec = build_world(
+        Settings(phasing='protected_left', load=0.7, ns_lanes=2, ew_lanes=2,
+                 seed=1))
+    seen = 0
+    for _ in range(int(180 / DT)):
+        net.update(DT)
+        seen += sum(1 for c in net.cars
+                    if c.route.current.seg_id.endswith('_left'))
+    assert seen > 0, 'no car ever reached a protected left-turn arc'
+    assert net.total_exited > 0
 
 
 def test_incident_blocks_and_reroutes():

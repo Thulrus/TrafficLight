@@ -58,6 +58,12 @@ def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
       - Middle lanes: straight only.
       - Single-lane (n==1): all moves allowed.
 
+    Under protected-left phasing lane 0 becomes a *dedicated* turn bay: it
+    may only turn left.  Without that, straight traffic sharing lane 0 queues
+    behind left-turners holding for their own phase, and the junction loses
+    most of its capacity — which is exactly why real protected phasing comes
+    with a turn bay rather than being a pure signal-timing change.
+
     Weights are read from ``inter.exit_weights`` **at call time**, so live
     changes take effect for any car that hasn't yet committed to this hop.
     """
@@ -66,9 +72,14 @@ def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
     left_arm     = _LEFT_EXIT[arm]
     right_arm    = _RIGHT_EXIT[arm]
 
+    # Dedicated left-turn bay when lefts are protected and a bay exists.
+    protected = (getattr(inter, 'phasing', 'permissive') == 'protected_left'
+                 and n_lanes > 1)
+    may_go_straight = not (protected and lane == 0)
+
     possible: dict[str, float] = {}
     for exit_arm, permitted in (
-        (straight_arm, True),
+        (straight_arm, may_go_straight),
         (left_arm,     lane == 0),
         (right_arm,    lane == n_lanes - 1),
     ):

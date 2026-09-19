@@ -110,12 +110,13 @@ SCENARIOS: list[Scenario] = [
         question='When do signal offsets matter, and when are they noise?',
         notes='Five widely spaced junctions, short cycles, mostly '
               'straight-through demand. Open Tune and sweep the wave speed: '
-              'a tuned wave roughly halves delay against running every '
-              'signal in step. Then shorten the spacing or lengthen the '
-              'green and try again — the benefit collapses. Offsets only '
-              'buy anything when travel time between junctions is a large '
-              'fraction of the cycle; otherwise the green is wide enough '
-              'that arriving at the wrong moment costs nothing.',
+              'a tuned wave takes about a third off delay compared with '
+              'running every signal in step. Then shorten the spacing or '
+              'lengthen the green and try again — the benefit collapses to '
+              'nothing. Offsets only buy anything when travel time between '
+              'junctions is a large fraction of the cycle; otherwise green '
+              'is wide enough that arriving at the wrong moment costs '
+              'nothing.',
         cols=5, rows=1, spacing=900.0,
         green_time=10.0,
         load=0.60,

@@ -281,14 +281,40 @@ class Intersection2:
         # is, which is exactly the kind of thing worth being able to try.
         self.ns_left_signal = SignalGroup(f'{p}_ns_left')
         self.ew_left_signal = SignalGroup(f'{p}_ew_left')
-        for seg in (self.n_left, self.s_left):
-            self.ns_left_signal.attach(seg)
-            seg.stop_line_dist = 0.0
-        for seg in (self.e_left, self.w_left):
-            self.ew_left_signal.attach(seg)
-            seg.stop_line_dist = 0.0
 
-        if phasing == 'protected_left':
+        # Protected phasing needs a dedicated turn bay, so it requires at
+        # least two lanes per direction.  With a single lane the left-turn
+        # signal and the through signal would have to govern the same piece
+        # of road at the same time, and the junction loses ~95% of its
+        # capacity as through traffic queues behind held left-turners.
+        can_protect = phasing == 'protected_left' and (self.ns_lanes > 1
+                                                       and self.ew_lanes > 1)
+        self.phasing = 'protected_left' if can_protect else 'permissive'
+
+        if can_protect:
+            # Lane 0 of every approach becomes the turn bay and moves onto the
+            # left-turn signal group; the remaining lanes keep the through
+            # signal.  Without splitting the approach this way the left phase
+            # would hold its own traffic at a red approach and never serve it.
+            for group, aps, arcs in (
+                (self.ns_left_signal,
+                 (self.n_approaches[0], self.s_approaches[0]),
+                 (self.n_left, self.s_left)),
+                (self.ew_left_signal,
+                 (self.e_approaches[0], self.w_approaches[0]),
+                 (self.e_left, self.w_left)),
+            ):
+                for ap in aps:
+                    if ap in self.ns_signal.segments:
+                        self.ns_signal.segments.remove(ap)
+                    if ap in self.ew_signal.segments:
+                        self.ew_signal.segments.remove(ap)
+                    group.attach(ap)
+                for arc in arcs:
+                    group.attach(arc)
+                    arc.stop_line_dist = 0.0
+
+        if can_protect:
             sig_groups = {'ns': self.ns_signal, 'ew': self.ew_signal,
                           'nsl': self.ns_left_signal,
                           'ewl': self.ew_left_signal}

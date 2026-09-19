@@ -59,9 +59,10 @@ The ranking flips. Under asymmetric demand `actuated`/`sotl` carry 21% more
 traffic (87.7 vs 72.5 cars/min) at half the unmet demand.
 
 **Green waves are conditional.** Offsets only pay when travel time between
-junctions is a large share of the cycle: at 6% of cycle the spread across
-wave speeds is 4% (noise); at 26% a tuned wave more than halves delay
-(12.6 s vs 26.7 s synced).
+junctions is a large share of the cycle. On a 5-junction corridor (3 seeds x
+300 s), the spread across wave speeds is 3% at 6% of cycle — pure noise — but
+34% at 17% and 39% at 26%, where a tuned wave cuts delay from 20.0 s to
+15.5 s.
 
 **Keep-box-clear does not help here.** The rule costs a few percent of
 throughput on the dense-grid scenario rather than saving any — and an
@@ -69,6 +70,12 @@ unconditional version of it *caused* a hard deadlock, by holding back the
 very cars whose movement would have released a left-turner waiting in the
 box. It now has a bounded hold, and remains a toggle because finding this
 out is more valuable than the rule.
+
+**Protected left turns are a net loss at ordinary demand.** Four phases
+double the cycle and halve each movement's green share: 149.4 -> 66.9
+cars/min, 11.7 -> 45.0 s delay at load 0.7. They also require 2+ lanes per
+direction (lane 0 becomes a dedicated bay); with one lane the junction loses
+~95% of capacity, and the app now falls back to permissive and says so.
 
 ## Module map
 

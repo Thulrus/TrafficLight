@@ -212,7 +212,14 @@ class App:
         elif p == 'set_phasing':
             self.settings = self.settings.copy(phasing=v)
             self.rebuild()
-            self.notify(f'Phasing: {v} (rebuilt)')
+            actual = self.grid[0][0].phasing
+            if actual != v:
+                # Protected phasing needs a dedicated turn bay; say so rather
+                # than silently running something else.
+                self.notify('Protected left needs 2+ lanes per direction — '
+                            'still permissive')
+            else:
+                self.notify(f'Phasing: {v} (rebuilt)')
         elif p in ('cols', 'rows', 'ns_lanes', 'ew_lanes'):
             self.settings = self.settings.copy(**{p: v})
         elif p == 'rebuild':
