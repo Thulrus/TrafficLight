@@ -108,10 +108,6 @@ class Spawner:
         min_dist = Car.MIN_GAP + Car.RADIUS * 2
         return bool(entry_cars) and entry_cars[0].dist_along < min_dist
 
-    def _lead_speed(self, entry_cars: list[Car]) -> float:
-        """Speed of the nearest car already on the entry segment, or 0."""
-        return entry_cars[0].speed if entry_cars else 0.0
-
     def _make_route(self) -> Route:
         if self.route_factory is not None:
             result = self.route_factory()
@@ -139,18 +135,41 @@ class Spawner:
         return Route([self.entry])
 
     def _inject(self, route: Route, spawned: list[Car],
-                 initial_speed: float = 0.0,
-                 queue_time: float = 0.0) -> Car:
+                entry_cars: list[Car] | None = None,
+                queue_time: float = 0.0) -> Car:
         """Materialise a pending Route into a live Car.
+
+        Entry speed
+        -----------
+        A spawner is not a car park at the side of the road; it is the point
+        where traffic already travelling arrives from outside the modelled
+        network.  Injecting at rest made every entry a standing start, so
+        each car had to accelerate from zero and the car behind it queued
+        against that — a bottleneck the road itself never had, showing up as
+        permanent congestion at the map edges.
+
+        Cars therefore enter at their desired speed, reduced only as far as
+        the gap to whatever is already on the entry road requires.  The
+        allowance is the car-following steady state rearranged for speed: at
+        a gap of ``MIN_GAP`` a car may do no better than match its leader,
+        and every pixel beyond that buys ``1 / time_gap`` more.
 
         ``queue_time`` is the number of simulation seconds the route spent
         waiting in the pending queue.  The car is pre-aged so its trip_time
-        and wait_time already reflect the time it spent queued before entering
-        the network.
+        and wait_time already reflect the time it spent queued before
+        entering the network.
         """
         car = Car(route)
         car.spawner_id = self.spawner_id
-        car.speed = min(initial_speed, car.max_speed)
+
+        speed = car.max_speed
+        if entry_cars:
+            lead = entry_cars[0]
+            gap = lead.dist_along - 2 * Car.RADIUS
+            safe = lead.speed + (gap - Car.MIN_GAP) / max(0.1, car.time_gap)
+            speed = min(speed, max(0.0, safe))
+        car.speed = speed
+
         if queue_time > 0.0:
             car.trip_time = queue_time
             car.wait_time = queue_time
@@ -182,9 +201,8 @@ class Spawner:
             entry_cars = self._entry_cars(network, spawned)
             if self._entry_blocked(entry_cars):
                 break
-            lead_v = self._lead_speed(entry_cars)
             route, queued_at = self._pending.pop(0)
-            self._inject(route, spawned, initial_speed=lead_v,
+            self._inject(route, spawned, entry_cars=entry_cars,
                          queue_time=self._sim_time - queued_at)
 
         # 2. Advance the accumulator.
@@ -198,8 +216,9 @@ class Spawner:
                 -self.jitter * 0.5, self.jitter * 0.5
             )
             route = self._make_route()
-            if not self._entry_blocked(self._entry_cars(network, spawned)):
-                self._inject(route, spawned)
+            entry_cars = self._entry_cars(network, spawned)
+            if not self._entry_blocked(entry_cars):
+                self._inject(route, spawned, entry_cars=entry_cars)
             elif len(self._pending) < self.max_queue:
                 self._pending.append((route, self._sim_time))
             else:

@@ -89,14 +89,41 @@ def green_fraction(green_time: float, yellow_time: float,
     return effective_green / cycle
 
 
+# Capacity lost per unit of permissive left-turn share.  A left-turner
+# waiting for a gap does not merely delay itself: it blocks the lane behind
+# it, so the cost is larger than its share of traffic.  Calibrated against a
+# demand sweep — see `permissive_left_factor`.
+LEFT_TURN_BLOCKING: float = 1.6
+
+
+def permissive_left_factor(left_share: float, protected: bool = False) -> float:
+    """Capacity multiplier for unprotected left turns sharing a lane.
+
+    Unprotected left-turners must wait for a gap in oncoming traffic, and
+    while they wait nothing behind them moves either.  Ignoring this put the
+    estimate ~33% high: the measured knee sat at a load of 0.75 rather than
+    near 1.0, which is exactly the kind of quiet miscalibration that makes a
+    "fraction of capacity" axis meaningless.
+
+    Protected phasing removes the conflict, so no penalty applies — its cost
+    shows up instead as a longer cycle, via ``n_phases``.
+    """
+    if protected:
+        return 1.0
+    return 1.0 - min(0.5, LEFT_TURN_BLOCKING * max(0.0, left_share))
+
+
 def estimate_capacity(n_spawners: int,
                       green_time: float = 18.0,
                       yellow_time: float = 3.0,
                       clearance: float = 1.5,
-                      n_phases: int = 2) -> float:
+                      n_phases: int = 2,
+                      left_share: float = 0.16,
+                      protected_left: bool = False) -> float:
     """Total cars/second the network can accept across all entry points."""
     gf = green_fraction(green_time, yellow_time, clearance, n_phases)
-    return n_spawners * saturation_flow() * gf
+    lf = permissive_left_factor(left_share, protected_left)
+    return n_spawners * saturation_flow() * gf * lf
 
 
 def per_spawner_rate(load: float, n_spawners: int, **kw) -> float:

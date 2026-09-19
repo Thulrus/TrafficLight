@@ -84,7 +84,9 @@ def _plan_one_hop(entry_ap, inter, arm: str, lane: int) -> list:
         (right_arm,    lane == n_lanes - 1),
     ):
         if permitted:
-            w = inter.exit_weights.get(exit_arm, 1.0)
+            turn = _TURN_TYPE[(arm, exit_arm)]
+            w = (inter.exit_weights.get(exit_arm, 1.0)
+                 * inter.turn_weights.get(turn, 1.0))
             if w > 0.0:
                 possible[exit_arm] = w
 

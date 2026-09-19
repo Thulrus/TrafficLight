@@ -36,22 +36,29 @@ questions about traffic, so the instrumentation is the point:
 | `sotl` | gap-out, but only once the red queue has reached `kappa` |
 | `demand_responsive` | Webster's optimal cycle, resplit each cycle |
 
-**There is no overall winner, and the ranking flips with the demand pattern.**
+**What a scheme is worth depends entirely on the demand it faces.**
 Measured on a 2×2 grid, 3 seeds × 240 s (`avg_delay`, seconds):
 
 | Scheme | Balanced demand | Asymmetric (EW 3× NS) |
 |---|---|---|
-| fixed | 12.4 | 53.2 |
-| adaptive | 8.6 | **39.1** |
-| actuated | 13.0 | 42.2 |
-| max_pressure | **8.5** | 41.3 |
-| sotl | 11.4 | 43.9 |
-| demand_responsive | 19.0 | 58.3 |
+| fixed | 11.4 | 47.6 |
+| adaptive | 10.9 | **20.7** |
+| actuated | **9.7** | 24.5 |
+| max_pressure | 10.2 | 27.6 |
+| sotl | 11.1 | 26.8 |
+| demand_responsive | 16.6 | 43.2 |
 
-Under asymmetric demand `actuated` and `sotl` move ~21% more traffic
-(87.7 vs 72.5 cars/min) and leave half as much demand unserved, while
-`adaptive` wins on delay. Webster's method — the one with the most theory
-behind it — is worst in both cases at these settings. Reproduce with:
+Two things to notice. Under **balanced** demand every scheme bar one lands
+within about 1.5 s of the others — close to the seed-to-seed spread, so
+there is essentially nothing to choose between them, and the elaborate ones
+buy nothing. Under **asymmetric** demand the same schemes separate sharply:
+`adaptive` more than halves delay against `fixed` (20.7 s vs 47.6 s) and
+carries 41% more traffic (76.7 vs 54.3 cars/min).
+
+So the interesting result is not a ranking. It is that responsive control is
+worth almost nothing when demand is even, and worth a great deal when it is
+not — and that Webster's method, the one with the most theory behind it, is
+the worst of the six in both cases at these settings. Reproduce with:
 
 ```bash
 python experiment.py --scenario scheme_shootout --seeds 3
@@ -92,26 +99,46 @@ roughly a third off delay. The `Green wave` scenario ships in the third
 regime; shorten the spacing or lengthen the green and watch the benefit
 disappear in front of you.
 
-## Protected left turns cost more than they look
+## Left turns
 
-Giving left turns their own phase removes the conflict entirely, so it sounds
-like a straight improvement. It is not. Four phases instead of two doubles the
-cycle (45 s to 90 s) and halves every movement's share of green, and the extra
-two clearance intervals add lost time on top. Measured at load 0.7, 2 lanes
-per direction:
+Left turns are modelled two ways, and which you get is a setting.
 
-| Phasing | Through-green share | Throughput | Delay |
-|---|---|---|---|
-| permissive (2-phase) | 40% | 149.4/min | 11.7 s |
-| protected left (4-phase) | 20% | 66.9/min | 45.0 s |
+**Permissive (default).** The turn has no signal of its own. The driver must
+find an acceptable gap in oncoming traffic before committing — a real gap
+test against what is *approaching*, decided before the stop line, not merely
+a check that the junction is currently empty. The required gap varies per
+driver (a "critical gap" of about 2.6 s on average), so some accept turns
+others refuse.
 
-Protected phasing only pays when left-turn demand is heavy enough that
-permissive left-turners block their approach outright. It also requires at
-least two lanes per direction, because lane 0 becomes a dedicated turn bay —
-with a single lane the held left-turners queue the through traffic behind
-them and the junction loses almost all its capacity.
+That waiting is not free, because a yielding left-turner blocks the lane
+behind it. Raising left-turn demand on a two-lane approach (3 seeds ×
+240 s, load 0.75):
 
-## Reading the charts
+| Left-turn demand | Throughput |
+|---|---|
+| low (`left_turn_bias` 0.10) | 129.8/min |
+| default (0.25) | 117.5/min |
+| heavy (0.60) | 81.2/min |
+
+**Protected (4-phase).** Left turns get their own phase and never conflict.
+It needs at least two lanes per direction, because lane 0 becomes a
+dedicated turn bay; with one lane it falls back to permissive and says so.
+
+Removing the conflict does not make it free — quite the opposite at ordinary
+demand, because four phases double the cycle and halve every movement's
+share of green:
+
+| Phasing | 2 lanes | 3 lanes |
+|---|---|---|
+| permissive | **117.2/min**, 12.8 s | **167.9/min**, 13.8 s |
+| protected left | 68.8/min, 42.1 s | 104.1/min, 39.3 s |
+
+So protected phasing is a trade, not an upgrade: it buys safety and
+predictability for left-turners at a substantial cost in capacity, and only
+pays when left-turn demand is heavy enough that permissive turners are
+blocking their approach outright.
+
+## Reading the charts## Reading the charts
 
 - **Throughput** — served vs offered, as a trailing-window rate. When the blue
   line stops tracking the orange one, the network is refusing work.

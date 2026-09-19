@@ -23,7 +23,8 @@ from __future__ import annotations
 import pygame
 
 from network import LaneSegment, Network, ConflictZone
-from charts import congestion_color, speed_color
+from intersection2 import LANE_W
+from charts import congestion_color
 
 # ── Surfaces ───────────────────────────────────────────────────────────────
 BG_COLOR      = (22, 24, 26)
@@ -32,7 +33,12 @@ ROAD_SURFACE  = (52, 56, 60)
 LANE_MARK     = (96, 100, 96)
 CENTRE_MARK   = (120, 112, 70)
 
-ROAD_HALF_W   = 13.0     # world px, half-width of one lane's ribbon
+# Half-width of one lane's ribbon, derived from the lane spacing the
+# geometry actually uses.  These were independent constants and had drifted:
+# ribbons were drawn 26 px wide while lane centres sat 13 px apart, so every
+# lane was painted over its neighbour and a two-way road looked like one
+# wide smear.  Derive it so they cannot disagree again.
+ROAD_HALF_W   = LANE_W / 2.0
 
 # ── Signals ────────────────────────────────────────────────────────────────
 SIGNAL_COLORS = {

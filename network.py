@@ -38,6 +38,12 @@ class LaneSegment:
         # Incident flag — a blocked segment cannot be entered.  Set from the
         # UI to close a lane and watch the queue propagate upstream.
         self.blocked: bool = False
+        # Other segments that feed a successor this segment also feeds.
+        # Populated by Network.link_merges().  Cars on separate box arcs
+        # converging on one departure lane cannot see each other through the
+        # ordinary forward scan — they are not on the same segment — so
+        # without this they drive through one another at the merge point.
+        self.merge_peers: list[LaneSegment] = []
 
         # Pre-compute cumulative distances for efficient pos_at / direction_at.
         self._cum: list[float] = [0.0]
@@ -111,9 +117,17 @@ class SignalGroup:
 class ConflictZone:
     """A circular region where two or more lane paths cross.
 
-    A car may only enter if no *other* car currently occupies the zone.
-    Occupants are cleared at the start of each tick and re-registered as
-    cars are updated.
+    A yielding car may only enter if no *other* car currently occupies the
+    zone, **and** no priority vehicle is due to arrive before it could clear.
+    Occupants are cleared at the start of each tick and re-registered as cars
+    are updated.
+
+    ``priority_lanes`` holds (segment, distance_from_segment_end_to_zone)
+    pairs for the movements that have right of way.  Occupancy alone is not
+    enough to model an unprotected turn: a driver who only checks whether the
+    junction is *currently* empty will pull out in front of oncoming traffic
+    that is one second away.  Real drivers accept or reject a *gap*, and that
+    needs to know what is approaching, not just what has arrived.
     """
 
     def __init__(self, zone_id: str, center: tuple[float, float],
@@ -122,6 +136,33 @@ class ConflictZone:
         self.center = center
         self.radius = radius
         self.occupants: list = []
+        self.priority_lanes: list[tuple[LaneSegment, float]] = []
+
+    def add_priority_lane(self, seg: LaneSegment, offset: float) -> None:
+        """Register a movement that has right of way over this zone."""
+        self.priority_lanes.append((seg, offset))
+
+    def time_until_priority_arrives(self, network) -> float:
+        """Seconds until the soonest priority vehicle reaches this zone.
+
+        ``inf`` when nothing with right of way is coming.  Stopped vehicles
+        are ignored: a car held at a red light on the opposing approach is
+        not a reason to refuse the turn.
+        """
+        best = float('inf')
+        for seg, offset in self.priority_lanes:
+            entry = network.seg_index.get(id(seg))
+            if not entry:
+                continue
+            _s, _dists, cars = entry
+            for car in cars:
+                if car.speed <= 5.0:
+                    continue
+                dist = (seg.length_px - car.dist_along) + offset
+                if dist <= 0.0:
+                    return 0.0
+                best = min(best, dist / car.speed)
+        return best
 
     def clear(self) -> None:
         self.occupants.clear()
@@ -272,6 +313,27 @@ class Network:
             return (0.0, 0.0)
         mn = self.min_light_wait if self.min_light_wait != float('inf') else 0.0
         return (mn, self.max_light_wait)
+
+    def link_merges(self) -> None:
+        """Work out which segments compete for the same successor.
+
+        Static topology, so this is computed once after the network is built
+        rather than per tick.
+        """
+        feeders: dict[int, list[LaneSegment]] = {}
+        for seg in self.segments.values():
+            for succ in seg.successors:
+                feeders.setdefault(id(succ), []).append(seg)
+
+        for seg in self.segments.values():
+            seg.merge_peers = []
+        for group in feeders.values():
+            if len(group) < 2:
+                continue
+            for seg in group:
+                for other in group:
+                    if other is not seg and other not in seg.merge_peers:
+                        seg.merge_peers.append(other)
 
     def rebuild_index(self) -> None:
         """Bucket every live car by its current segment, sorted by dist_along.

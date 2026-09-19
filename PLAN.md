@@ -38,25 +38,27 @@ Numbers below are from `experiment.py`; all are reproducible.
 (2×2: 486 → 2985 ticks/s; 4×4: 89 → 1304), which is what makes 6×6 grids and
 batch sweeps practical.
 
-**Capacity.** `capacity.py` estimates network capacity analytically. Measured
-against a demand sweep (3 seeds × 300 s), throughput tracks offered demand
-almost exactly to a load of 1.1 and saturates at ~117 cars/min thereafter;
-delay is flat at ~12 s to load 1.1, then 18 → 23 → 33 → 40 s. The knee sits
-at ~1.15, so the demand axis is honest to roughly 15%.
+**Capacity.** `capacity.py` estimates network capacity analytically,
+including a penalty for permissive left turns — without it the estimate ran
+~33% high and the measured knee sat at a load of 0.75 rather than near 1.0,
+which quietly makes a "fraction of capacity" axis meaningless. With the
+penalty the estimate is 1.33 cars/s against a measured knee of ~1.35.
 
-**No control scheme wins everywhere.** Average delay, 3 seeds × 240 s:
+**Responsive control only pays when demand is uneven.** Average delay,
+3 seeds × 240 s:
 
 | Scheme | Balanced | Asymmetric |
 |---|---|---|
-| fixed | 12.4 | 53.2 |
-| adaptive | 8.6 | **39.1** |
-| actuated | 13.0 | 42.2 |
-| max_pressure | **8.5** | 41.3 |
-| sotl | 11.4 | 43.9 |
-| demand_responsive | 19.0 | 58.3 |
+| fixed | 11.4 | 47.6 |
+| adaptive | 10.9 | **20.7** |
+| actuated | **9.7** | 24.5 |
+| max_pressure | 10.2 | 27.6 |
+| sotl | 11.1 | 26.8 |
+| demand_responsive | 16.6 | 43.2 |
 
-The ranking flips. Under asymmetric demand `actuated`/`sotl` carry 21% more
-traffic (87.7 vs 72.5 cars/min) at half the unmet demand.
+Balanced: all but `demand_responsive` sit within ~1.5 s, near the seed
+spread — nothing to choose between them. Asymmetric: `adaptive` halves delay
+against `fixed` and carries 41% more traffic (76.7 vs 54.3 cars/min).
 
 **Green waves are conditional.** Offsets only pay when travel time between
 junctions is a large share of the cycle. On a 5-junction corridor (3 seeds x
@@ -71,11 +73,23 @@ very cars whose movement would have released a left-turner waiting in the
 box. It now has a bounded hold, and remains a toggle because finding this
 out is more valuable than the rule.
 
-**Protected left turns are a net loss at ordinary demand.** Four phases
-double the cycle and halve each movement's green share: 149.4 -> 66.9
-cars/min, 11.7 -> 45.0 s delay at load 0.7. They also require 2+ lanes per
-direction (lane 0 becomes a dedicated bay); with one lane the junction loses
-~95% of capacity, and the app now falls back to permissive and says so.
+**Unprotected left turns must accept a gap**, decided before the stop line
+(a car on the turn arc can no longer stop). Adding that cost 5% of
+throughput on a single-lane approach and 19% on two lanes, where a yielding
+turner blocks the through traffic sharing its lane. Left-turn demand drives
+it: 129.8 -> 81.2 cars/min going from 10% to 60% left share.
+
+**Protected left turns are still a net loss at ordinary demand.** Four
+phases double the cycle and halve each movement's green share: 117.2 -> 68.8
+cars/min at 2 lanes, load 0.75. They require 2+ lanes per direction (lane 0
+becomes a dedicated bay); with one lane the app falls back to permissive and
+says so.
+
+**Converging movements need an explicit merge rule.** Three box arcs can
+feed one departure lane, and cars on different arcs cannot see each other
+through the ordinary forward scan — they used to overlap at the merge point.
+Priority now goes to whoever is closer to it, with car id breaking ties, so
+the ordering is total and no pair can deadlock.
 
 ## Module map
 

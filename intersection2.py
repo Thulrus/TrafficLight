@@ -71,6 +71,19 @@ class Intersection2:
         # Keys are arm names 'N'/'S'/'E'/'W'.  Higher weight = more cars want
         # to leave via that arm.  U-turns are always excluded by the planner.
         self.exit_weights: dict[str, float] = {'N': 1.0, 'S': 1.0, 'E': 1.0, 'W': 1.0}
+        # Relative demand for each *movement*, independent of which arm it
+        # leads to.  Weighting exits alone cannot express this: the arm that
+        # is a left turn for northbound traffic is a right turn for
+        # southbound, so a per-arm weight moves both together.
+        #
+        # Defaults approximate ordinary urban turning proportions — roughly
+        # 65% straight, 19% right, 16% left.  Equal weights would put a third
+        # of all traffic into left turns, which is far above anything real
+        # and, now that unprotected lefts must wait for a gap, dominates the
+        # behaviour of the whole network.
+        self.turn_weights: dict[str, float] = {
+            'straight': 1.0, 'left': 0.25, 'right': 0.30,
+        }
 
         b, p = box_half, inter_id
         top, bottom = cy - arm_length, cy + arm_length
@@ -369,14 +382,28 @@ class Intersection2:
         cz_e = ConflictZone(f'{p}_cz_e_left', (cx, cy), zone_r)
         cz_w = ConflictZone(f'{p}_cz_w_left', (cx, cy), zone_r)
 
-        self.n_left.conflict_zones.append(cz_n)
-        for seg in self.s_straights: seg.occupancy_zones.append(cz_n)
-        self.s_left.conflict_zones.append(cz_s)
-        for seg in self.n_straights: seg.occupancy_zones.append(cz_s)
-        self.e_left.conflict_zones.append(cz_e)
-        for seg in self.w_straights: seg.occupancy_zones.append(cz_e)
-        self.w_left.conflict_zones.append(cz_w)
-        for seg in self.e_straights: seg.occupancy_zones.append(cz_w)
+        # A left turn from one arm yields to the straight-through movement
+        # from the opposite arm.  Two registrations per pair:
+        #   occupancy_zones  — the priority movement marks the zone occupied
+        #                      while it is physically inside it
+        #   priority_lanes   — the priority movement's *approach*, so the
+        #                      turning driver can see what is coming and
+        #                      accept or reject the gap rather than only
+        #                      reacting to what has already arrived
+        for turn_seg, cz, opp in (
+            (self.n_left, cz_n, 's'),
+            (self.s_left, cz_s, 'n'),
+            (self.e_left, cz_e, 'w'),
+            (self.w_left, cz_w, 'e'),
+        ):
+            turn_seg.conflict_zones.append(cz)
+            for seg in getattr(self, f'{opp}_straights'):
+                seg.occupancy_zones.append(cz)
+                cz.add_priority_lane(seg, 0.0)
+            # Approaches end at the stop line; the zone centre is one box
+            # half-width beyond that.
+            for seg in getattr(self, f'{opp}_approaches'):
+                cz.add_priority_lane(seg, b)
 
         self._conflict_zones = [cz_n, cz_s, cz_e, cz_w]
 

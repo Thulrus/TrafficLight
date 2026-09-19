@@ -87,15 +87,19 @@ class TabBar:
         return self.H + 3
 
     def draw(self, surf, font) -> None:
+        # Inactive tabs must not be painted in the panel's own background
+        # colour, or the strip is invisible and the only way to find it is to
+        # click blindly at the top of the panel.
         for i, r in enumerate(self._rects):
             active = i == self.index
-            pygame.draw.rect(surf, _BG3 if active else _BG, r)
+            pygame.draw.rect(surf, _BG3 if active else _BG2, r)
+            pygame.draw.rect(surf, _BORDER, r, 1)
             t = font.render(self.labels[i], True,
-                            _ACCENT if active else _TEXT_DIM)
+                            _ACCENT if active else _TEXT)
             surf.blit(t, (r.centerx - t.get_width() // 2, r.y + 5))
             if active:
-                pygame.draw.line(surf, _ACCENT, (r.x + 2, r.bottom - 2),
-                                 (r.right - 2, r.bottom - 2), 2)
+                pygame.draw.line(surf, _ACCENT, (r.x + 1, r.bottom - 2),
+                                 (r.right - 2, r.bottom - 2), 3)
 
     def handle_event(self, event) -> bool:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -537,6 +541,9 @@ class AppPanel:
         self.selected_spawner = None
         self.selected_car = None
         self.selected_seg = None
+        # Selecting something jumps to the Tune tab; deselecting must put the
+        # user back where they were rather than stranding them there.
+        self._tab_before_select: int | None = None
 
         self._scroll = 0
         self._surf = pygame.Surface((PANEL_W, height * 4))
@@ -557,29 +564,38 @@ class AppPanel:
         return self._font
 
     # -- selection --------------------------------------------------------
+    def _to_tune(self) -> None:
+        """Switch to Tune, remembering the tab to return to on deselect."""
+        tune = TABS.index('Tune')
+        if self.tabs.index != tune and self._tab_before_select is None:
+            self._tab_before_select = self.tabs.index
+        self.tabs.index = tune
+        self._scroll = 0
+
     def select_intersection(self, inter) -> None:
-        self.deselect()
+        self._clear_selection()
         self.selected_inter = inter
         self.inter_pn.select(inter)
-        self.tabs.index = TABS.index('Tune')
+        self._to_tune()
 
     def select_spawner(self, sp) -> None:
-        self.deselect()
+        self._clear_selection()
         self.selected_spawner = sp
         self.spawn_pn.select(sp)
-        self.tabs.index = TABS.index('Tune')
+        self._to_tune()
 
     def select_car(self, car) -> None:
-        self.deselect()
+        self._clear_selection()
         self.selected_car = car
         self.car_pn.select(car)
-        self.tabs.index = TABS.index('Tune')
+        self._to_tune()
 
     def select_segment(self, seg) -> None:
-        self.deselect()
+        self._clear_selection()
         self.selected_seg = seg
 
-    def deselect(self) -> None:
+    def _clear_selection(self) -> None:
+        """Drop the current selection without touching the active tab."""
         self.selected_inter = None
         self.selected_spawner = None
         self.selected_car = None
@@ -587,6 +603,14 @@ class AppPanel:
         self.inter_pn.select(None)
         self.spawn_pn.select(None)
         self.car_pn.select(None)
+
+    def deselect(self) -> None:
+        """Drop the selection and return to whichever tab we came from."""
+        self._clear_selection()
+        if self._tab_before_select is not None:
+            self.tabs.index = self._tab_before_select
+            self._tab_before_select = None
+            self._scroll = 0
 
     # -- draw -------------------------------------------------------------
     def draw(self, screen, network, grid, recorder, fps: float) -> None:
@@ -596,6 +620,7 @@ class AppPanel:
         x, w = 6, PANEL_W - 12
         y = 4
         y += self.tabs.layout(x, y, w)
+        self.tabs.draw(s, f)
 
         tab = self.tabs.value
         if tab == 'Run':
@@ -676,6 +701,8 @@ class AppPanel:
             self._scroll = max(0, self._scroll - event.y * 28)
             return []
         if self.tabs.handle_event(event):
+            # An explicit tab choice replaces any remembered one.
+            self._tab_before_select = None
             self._scroll = 0
             return []
         tab = self.tabs.value

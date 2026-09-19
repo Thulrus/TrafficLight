@@ -161,6 +161,22 @@ Rules: anything reading the index between ticks must group from
 `network.cars` instead, and nothing may reach through a car to find its
 segment — index entries are `(segment, dists, cars)` and carry it directly.
 
+### Conflicts, merges and turns
+
+Three separate rules stop cars driving through each other, and they are not
+interchangeable:
+
+- **Following** (`_scan_ahead`) — same lane, via the spatial index.
+- **Merging** (`_merge_gap`) — different segments converging on one
+  successor. Priority to whoever is nearer the merge point, car id breaking
+  ties, so the ordering is total and no pair can wait on each other.
+- **Yielding** (`_conflict_gap`) — unprotected turns across traffic. Both
+  occupancy *and* gap acceptance, evaluated one segment ahead so the
+  decision is made before the stop line. A car already on the turn arc
+  cannot stop, so checking only on the arc is checking too late.
+
+If you add a movement type, work out which of the three applies to it.
+
 ## Gotchas
 
 - `runs/` and `*.csv` are gitignored experiment output; don't commit them.
@@ -170,3 +186,9 @@ segment — index entries are `(segment, dists, cars)` and carry it directly.
   ordinary demand; that is the real trade-off, not a bug.
 - Multi-lane roads exist but there is no lane changing: a car keeps its spawn
   lane for the whole trip.
+- `LANE_W` in `intersection2.py` is the single source of truth for lane
+  geometry; `renderer.ROAD_HALF_W` derives from it. They were independent
+  constants once and drifted, so every lane was drawn over its neighbour.
+- Cars enter at road speed, not from rest. A spawner is where moving traffic
+  arrives from outside the model, and injecting at rest made every entry a
+  bottleneck the road did not have.

@@ -20,6 +20,10 @@ if TYPE_CHECKING:
 # How far into the NEXT segment to look for blocked cars (cross-boundary scan).
 _LOOKAHEAD_PX: float = 100.0
 
+# How close to the end of a segment a car must be before it starts watching
+# the other movements converging on the same successor.
+_MERGE_LOOKAHEAD_PX: float = 60.0
+
 
 class Route:
     """An ordered list of LaneSegments from spawn to exit.
@@ -98,6 +102,10 @@ class Car:
     MIN_GAP: float   = 12.0    # px     minimum bumper-to-bumper gap
     TIME_GAP: float  = 1.2     # s      desired time headway
     RADIUS: float    = 5.0     # px     visual / collision radius
+    # Seconds of clear oncoming road a driver needs before accepting an
+    # unprotected turn across traffic.  The traffic-engineering "critical
+    # gap"; varied per driver below.
+    CRITICAL_GAP: float = 2.6
 
     _next_id: int = 0
 
@@ -114,6 +122,8 @@ class Car:
         self.time_gap:  float = self.TIME_GAP  * random.uniform(0.65, 1.50)
         self.acc:       float = self.ACC       * random.uniform(0.75, 1.25)
         self.dec:       float = self.DEC       * random.uniform(0.75, 1.25)
+        self.critical_gap: float = (self.CRITICAL_GAP
+                                    * random.uniform(0.7, 1.35))
         self.speed: float = 0.0
 
         # ── Diagnostics — updated every tick ──────────────────────────
@@ -128,7 +138,7 @@ class Car:
         # Conflating the two (the old single `state` field) made a free-flowing
         # car render as "waiting" and a dead-stopped car render as "moving".
         # Colour by motion; report constraint.
-        # 'NONE'|'CAR'|'SIGNAL'|'CONFLICT'|'KEEP_CLEAR'|'INCIDENT'
+        # 'NONE'|'CAR'|'SIGNAL'|'CONFLICT'|'MERGE'|'KEEP_CLEAR'|'INCIDENT'
         self.constraint: str = 'NONE'
         self.motion: str     = 'STOPPED'  # 'FREE'|'SLOW'|'STOPPED'
         self.blocker = None   # Car | 'SIGNAL' | ConflictZone | None
@@ -157,6 +167,7 @@ class Car:
             return 'MOVING'
         return {'CAR': 'WAITING_CAR', 'SIGNAL': 'WAITING_LIGHT',
                 'CONFLICT': 'WAITING_CONFLICT',
+                'MERGE': 'WAITING_CONFLICT',
                 'KEEP_CLEAR': 'WAITING_CONFLICT',
                 'INCIDENT': 'WAITING_CONFLICT'}[self.constraint]
 
@@ -230,6 +241,61 @@ class Car:
                             dist_to_end + other.dist_along - 2 * self.RADIUS)
 
         return (None, float('inf'))
+
+    def _merge_gap(self, network) -> tuple[Car | None, float]:
+        """Yield to traffic converging on the same lane from another path.
+
+        Three box arcs can feed one departure lane — a straight-through, a
+        left turn from one side and a right turn from the other.  Cars on
+        different arcs are on different segments, so the ordinary forward
+        scan cannot see across, and two of them would arrive at the same
+        point on the departure lane in the same tick and overlap.
+
+        Priority goes to whoever is closer to the merge point, with car id
+        breaking exact ties.  That ordering is total, so exactly one of any
+        pair yields and the two can never wait on each other.
+        """
+        seg = self.route.current
+        if not seg.merge_peers:
+            return (None, float('inf'))
+        nxt_idx = self.route.idx + 1
+        if nxt_idx >= len(self.route.segments):
+            return (None, float('inf'))
+        nxt = self.route.segments[nxt_idx]
+
+        my_to_end = seg.length_px - self.dist_along
+        if my_to_end > _MERGE_LOOKAHEAD_PX:
+            return (None, float('inf'))
+
+        best_gap = float('inf')
+        best_car: Car | None = None
+        my_key = (my_to_end, self.car_id)
+
+        for peer in seg.merge_peers:
+            if nxt not in peer.successors:
+                continue
+            entry = network.seg_index.get(id(peer))
+            if not entry:
+                continue
+            _s, _dists, cars = entry
+            # Nearest to the merge point is the last in dist_along order.
+            for other in reversed(cars):
+                their_to_end = peer.length_px - other.dist_along
+                if their_to_end > _MERGE_LOOKAHEAD_PX:
+                    break
+                o_idx = other.route.idx + 1
+                if o_idx >= len(other.route.segments):
+                    continue
+                if other.route.segments[o_idx] is not nxt:
+                    continue
+                if (their_to_end, other.car_id) < my_key:
+                    gap = my_to_end - their_to_end - 2 * self.RADIUS
+                    if gap < best_gap:
+                        best_gap = gap
+                        best_car = other
+                break
+
+        return (best_car, best_gap)
 
     def _signal_gap(self) -> float:
         """Distance to the next red/yellow stop line this car must respect.
@@ -351,10 +417,46 @@ class Car:
             return gap_to_line
         return float('inf')
 
-    def _conflict_gap(self) -> float:
-        """Return 0 if any upcoming conflict zone on this segment is blocked,
-        else inf.  (Full gap-based logic replaces this in Stage 3.)"""
+    def _conflict_gap(self, network) -> float:
+        """Zero gap when an unprotected movement must yield, else inf.
+
+        This is what makes a permissive left turn a *permissive* left turn.
+        Two separate reasons to hold:
+
+        1. **Occupancy** — somebody with right of way is physically in the
+           junction. Obvious, and cheap to check.
+
+        2. **Gap acceptance** — somebody with right of way will arrive before
+           this car could clear. Without this the driver only looks at what
+           has already arrived, so it pulls out in front of oncoming traffic
+           a second away and the two pass through each other. Measured before
+           this existed, 46% of left turns were committed with oncoming
+           traffic due within 2 s, against a crossing time of about 1.4 s.
+
+        The required gap varies per driver, so some accept turns others
+        refuse — which is where the ragged, bursty character of a real
+        permissive left comes from.
+        """
         seg = self.route.current
+
+        # Decide BEFORE committing.  The zone belongs to the turn arc, but a
+        # car travelling at speed cannot stop once it has crossed the stop
+        # line onto that arc — it is already in the junction. Evaluating only
+        # on the arc meant 62 of 157 turns were taken into gaps the model
+        # itself had judged too short. So look one segment ahead while still
+        # on the approach and, if the gap is unacceptable, stop at the line.
+        nxt_idx = self.route.idx + 1
+        if nxt_idx < len(self.route.segments):
+            nxt = self.route.segments[nxt_idx]
+            if nxt.conflict_zones:
+                to_end = seg.length_px - self.dist_along
+                if to_end <= _LOOKAHEAD_PX:
+                    for cz in nxt.conflict_zones:
+                        if (cz.is_blocked_for(self)
+                                or cz.time_until_priority_arrives(network)
+                                < self.critical_gap):
+                            return to_end
+
         for cz in seg.conflict_zones:
             # Is the conflict zone ahead of us?
             cz_x, cz_y = cz.center
@@ -368,6 +470,17 @@ class Car:
                 continue
             if cz.is_blocked_for(self):
                 return 0.0      # treat as zero gap — stop now
+            # Once genuinely under way across the junction, keep going:
+            # stopping halfway is worse than completing the turn.  Measured
+            # against distance travelled along the arc, not distance to the
+            # zone centre — the zone radius is wider than the gap between the
+            # arc's start and its centre, so a proximity test here counts
+            # every car as committed before it has decided anything.
+            if (self.speed > self.STOPPED_SPEED
+                    and self.dist_along > 0.3 * seg.length_px):
+                continue
+            if cz.time_until_priority_arrives(network) < self.critical_gap:
+                return 0.0
         return float('inf')
 
     # ------------------------------------------------------------------
@@ -413,8 +526,9 @@ class Car:
         # --- Determine effective gap and lead speed ---
         car_blocker, car_gap = self._scan_ahead(network)
         sig_gap               = self._signal_gap()
-        cfl_gap               = self._conflict_gap()
+        cfl_gap               = self._conflict_gap(network)
         inc_gap               = self._incident_gap()
+        merge_car, merge_gap  = self._merge_gap(network)
         keep_gap              = self._keep_clear_gap(network)
 
         eff_gap    = float('inf')
@@ -437,6 +551,12 @@ class Car:
             lead_speed = 0.0
             self.blocker    = 'CONFLICT'
             self.constraint = 'CONFLICT'
+
+        if merge_gap < eff_gap:
+            eff_gap    = merge_gap
+            lead_speed = merge_car.speed
+            self.blocker    = merge_car
+            self.constraint = 'MERGE'
 
         if keep_gap < eff_gap:
             eff_gap    = keep_gap

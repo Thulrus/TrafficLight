@@ -50,6 +50,10 @@ class Settings:
 
     wave_speed: float = 80.0
     keep_box_clear: bool = True
+    # Relative demand for left turns against straight-through movements.
+    # Raising it is the quickest way to see why protected phasing and
+    # left-turn bays exist.
+    left_turn_bias: float = 0.25
     seed: int = 1
     scenario: str = 'free_flow'
 
@@ -68,13 +72,22 @@ class Settings:
         return 2 * self.rows * self.ew_lanes + 2 * self.cols * self.ns_lanes
 
     @property
+    def left_share(self) -> float:
+        """Fraction of turning demand that is a left turn."""
+        straight, right = 1.0, 0.30      # Intersection2.turn_weights defaults
+        total = straight + right + self.left_turn_bias
+        return self.left_turn_bias / total if total > 0 else 0.0
+
+    @property
     def estimated_capacity(self) -> float:
         """Cars/second this network is expected to be able to serve."""
-        n_phases = 4 if self.phasing == 'protected_left' else 2
+        protected = self.phasing == 'protected_left'
+        n_phases = 4 if protected else 2
         return capacity.estimate_capacity(
             self.n_spawners, green_time=self.green_time,
             yellow_time=self.yellow_time, clearance=self.clearance,
-            n_phases=n_phases)
+            n_phases=n_phases, left_share=self.left_share,
+            protected_left=protected)
 
     @property
     def spawn_rate(self) -> float:
@@ -143,6 +156,9 @@ def build_world(settings: Settings) -> tuple[Network, list, list, Recorder]:
     for inter in net.intersections.values():
         inter.phase_manager.kappa = settings.kappa
         inter.phase_manager.saturation = settings.saturation
+        inter.turn_weights['left'] = settings.left_turn_bias
+
+    net.link_merges()
 
     recorder = Recorder()
     recorder.bind(net, corridor=main_corridor(grid),
