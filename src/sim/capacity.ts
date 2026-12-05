@@ -7,6 +7,10 @@
  * (tests/capacity.test.ts re-measures it). That is in the usual range for
  * real urban lanes, which is a decent check that the driver model is sane.
  *
+ * An approach with more lanes serves that many times as much. That is the
+ * ideal, and tests/capacity.test.ts checks the simulation gets close to it
+ * with two lanes, because drivers pick the lane with most room.
+ *
  * Turning traffic is left out of the estimate on purpose. Permissive left
  * turns in a shared lane can cut capacity by a third or more, but by how much
  * depends on the oncoming flow in a way a single factor would misstate. The
@@ -30,11 +34,11 @@ export interface Load {
 export function fixedLoad(scene: Scene, sig: Signals): { main: Load; side: Load } {
   const [g0, g1] = fixedGreens(sig);
   const cycle = g0 + g1 + 2 * CLEARANCE;
-  const mk = (g: number, demand: number): Load => {
-    const capacity = (SAT_FLOW * g) / cycle;
+  const mk = (g: number, demand: number, lanes: number): Load => {
+    const capacity = (SAT_FLOW * lanes * g) / cycle;
     return { capacity, demand, ratio: capacity > 0 ? demand / capacity : Infinity };
   };
-  return { main: mk(g0, scene.mainVolume), side: mk(g1, scene.sideVolume) };
+  return { main: mk(g0, scene.mainVolume, scene.mainLanes), side: mk(g1, scene.sideVolume, scene.sideLanes) };
 }
 
 /**
@@ -47,8 +51,8 @@ export function fixedLoad(scene: Scene, sig: Signals): { main: Load; side: Load 
  */
 export function webster(scene: Scene): { cycle: number; mainShare: number } {
   const L = 2 * CLEARANCE;
-  const yMain = scene.mainVolume / SAT_FLOW;
-  const ySide = scene.sideVolume / SAT_FLOW;
+  const yMain = scene.mainVolume / (SAT_FLOW * scene.mainLanes);
+  const ySide = scene.sideVolume / (SAT_FLOW * scene.sideLanes);
   const Y = yMain + ySide;
   const raw = Y >= 0.9 ? 150 : (1.5 * L + 5) / (1 - Y);
   const cycle = Math.round(Math.max(40, Math.min(150, raw)));

@@ -16,7 +16,7 @@ export interface Trip {
   stops: number;
   /** Entry the trip started from, e.g. "A1-west". */
   from: string;
-  /** Id of the exit link it left by. */
+  /** Id of the exit road it left by. */
   to: number;
 }
 
@@ -60,6 +60,9 @@ export class Metrics {
   lights: { t: number; light: string }[][] = [];
   completedDelay = 0;
   overflow = 0;
+  /** Cars that could not reach the lane for their turn and went another way. */
+  missedTurns = 0;
+  laneChanges = 0;
   lastSample = -Infinity;
   lastTrace = -Infinity;
 

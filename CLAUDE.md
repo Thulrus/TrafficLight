@@ -27,7 +27,7 @@ experiment runner import it under Node. `src/ui/` renders and controls it.
 | Module | Role |
 | --- | --- |
 | `sim/geometry.ts` | Vectors, paths. `rightOf()` is the single source of handedness |
-| `sim/network.ts` | Grid construction; junctions from one rotated arm; derived conflicts |
+| `sim/network.ts` | Grid construction; roads and lanes; junctions from one rotated arm; derived conflicts |
 | `sim/vehicle.ts` | Vehicle state, IDM, driver traits |
 | `sim/signals.ts` | Controllers + the yellow/all-red state machine; offsets |
 | `sim/world.ts` | The tick: decisions, accelerations, moves, transitions, metrics |
@@ -127,13 +127,35 @@ bugs and one was a false premise in the test itself.
 - Gridlock means frozen for longer than any light can stay red. Shorter
   freezes are ordinary saturation.
 
+## Lanes (read before touching lane logic)
+
+- A `Road` is one direction of a street segment; its `lanes` are separate
+  single-file `Link`s, index 0 innermost, plus an optional `bay` (lane -1)
+  that only exists from `opensAt` to the stop line. Each lane lists the
+  `turns` allowed from it; a movement always starts from one lane.
+- A car carries a turn `plan`, not a fixed lane route. `routeFrom()`
+  rebuilds its concrete edges from the plan on every lane change. Two
+  compared worlds share `intent` (the original plan), not edge ids.
+- With one lane and no bays, nothing calls the lane code, and runs are
+  bit-identical to the one-lane model the older measurements came from.
+  Keep it that way, or re-measure everything.
+- Lane changes only enter gaps where neither car brakes harder than
+  `B_SAFE_MANDATORY`, never in front of a committed car, and never into
+  room the junction behind has promised to cars already committed. Cars
+  that must merge line up with a gap and are let in (`wantsLane`,
+  `yieldTo`). Without both, about a third of turns on busy grids were missed.
+- A car still in the wrong lane at `GIVE_UP` metres takes its lane's turn
+  and is counted in `missedTurns`. A rise in that number means the lane
+  logic regressed, not that drivers got worse.
+
 ## Gotchas
 
 - Screen coordinates: +x east, **+y south**. Arms are 0 E, 1 N, 2 W, 3 S.
   An arm is named for where traffic comes *from*. A left turn crosses the
   oncoming stream and a right turn does not: there is a test for that.
 - Lanes are single-file FIFO arrays (`edge.vehicles[0]` is the front).
-  Nothing may reorder them.
+  Nothing may reorder them. A lane change removes a car from one array and
+  inserts it into another at the place its position gives it.
 - Fixed-time state is a pure function of the network clock and offset
   (`fixedState`). Never store offsets by nudging a timer.
 - `runs/`, `*.csv`, `dist/` and `node_modules/` are not committed.

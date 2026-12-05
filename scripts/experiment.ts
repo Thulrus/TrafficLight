@@ -4,7 +4,9 @@
  *   npm run experiment                      every comparison scenario
  *   npm run experiment -- green-wave        one scenario
  *   npm run experiment -- --seeds 10 --minutes 20 green-wave
- *   npm run experiment -- lefts             what shared-lane left turns cost
+ *   npm run experiment -- lefts             what left turns cost, shared lane vs turn bay
+ *   npm run experiment -- lanes             what extra lanes buy on a busy main street
+ *   npm run experiment -- capacity          most one junction passes, by lanes
  *
  * A single run of a stochastic simulation can differ noticeably from the
  * next, so every number is a mean over seeds with its standard deviation.
@@ -34,6 +36,7 @@ interface Result {
   eastDelay: number;
   westDelay: number;
   gridlocked: number;
+  missed: number;
 }
 
 export function measure(scene: Scene, sig: Signals): Result {
@@ -59,9 +62,10 @@ export function measure(scene: Scene, sig: Signals): Result {
     stops: mean((t) => t.stops),
     throughput: (n / (w.t - start)) * 3600,
     waiting: w.waiting,
-    eastDelay: along(`${west.name}-west`, c.east[c.east.length - 1].id),
-    westDelay: along(`${east.name}-east`, c.west[c.west.length - 1].id),
+    eastDelay: along(`${west.name}-west`, c.eastExit.id),
+    westDelay: along(`${east.name}-east`, c.westExit.id),
     gridlocked: w.gridlocked ? 1 : 0,
+    missed: w.metrics.missedTurns,
   };
 }
 
@@ -75,24 +79,25 @@ function report(label: string, results: Result[]): void {
   const col = (k: keyof Result) => stats(results.map((r) => r[k]));
   console.log(
     `  ${label.padEnd(24)} delay ${col('delay')} s   stops ${col('stops')}   ` +
-      `thru ${col('throughput')} /h   EB ${col('eastDelay')} WB ${col('westDelay')}  waiting ${col('waiting')}   gridlocked ${results.filter((r) => r.gridlocked).length}/${results.length}`,
+      `thru ${col('throughput')} /h   EB ${col('eastDelay')} WB ${col('westDelay')}  waiting ${col('waiting')}   missed turns ${col('missed')}  gridlocked ${results.filter((r) => r.gridlocked).length}/${results.length}`,
   );
 }
 
 console.log(`${SEEDS} seeds × ${MINUTES} min after ${WARMUP} min warm-up\n`);
 
 /**
- * What left turns in a shared lane cost everyone else: one junction,
- * 450/250 cars/h, delay of through trips against the share turning left.
+ * What left turns cost everyone else: one junction, 450/250 cars/h, delay
+ * of through trips against the share turning left, in a shared lane and
+ * with a left-turn bay.
  */
-function leftTurnCost(): void {
-  console.log('Left turns in a shared lane  [lefts]');
-  for (const left of [0, 0.04, 0.08]) {
+function leftTurnCost(turnBays: boolean): void {
+  console.log(`Left turns ${turnBays ? 'with a turn bay' : 'in a shared lane'}  [lefts]`);
+  for (const left of [0, 0.04, 0.08, 0.12]) {
     const through: number[] = [];
     const turning: number[] = [];
     for (let seed = 1; seed <= SEEDS; seed++) {
       const w = new World(
-        { ...DEFAULT_SCENE, cols: 1, rows: 1, mainVolume: 450, sideVolume: 250, leftTurn: left, rightTurn: 0, seed },
+        { ...DEFAULT_SCENE, cols: 1, rows: 1, mainVolume: 450, sideVolume: 250, leftTurn: left, rightTurn: 0, turnBays, seed },
         DEFAULT_SIGNALS,
       );
       const live = new Map<number, World['vehicles'][number]>();
@@ -115,11 +120,64 @@ function leftTurnCost(): void {
   }
   console.log();
 }
-if (!only.length || only.includes('lefts')) leftTurnCost();
+if (!only.length || only.includes('lefts')) {
+  leftTurnCost(false);
+  leftTurnCost(true);
+}
+
+/**
+ * What lanes buy: a three-junction main street, 200 m blocks, fixed 60 s
+ * cycle with 60% to Main Street, turn bays, 5% left and 8% right, against
+ * rising main-street demand and one to three lanes each way.
+ */
+function laneSweep(): void {
+  console.log('Lanes on a busy main street  [lanes]');
+  for (const mainVolume of [600, 900, 1200, 1800]) {
+    for (const mainLanes of [1, 2, 3]) {
+      const results: Result[] = [];
+      for (let seed = 1; seed <= SEEDS; seed++) {
+        results.push(
+          measure(
+            { ...DEFAULT_SCENE, cols: 3, rows: 1, spacing: 200, mainVolume, sideVolume: 200, mainLanes, turnBays: true, leftTurn: 0.05, rightTurn: 0.08, seed },
+            { ...DEFAULT_SIGNALS, cycle: 60, mainShare: 0.6 },
+          ),
+        );
+      }
+      report(`${mainVolume}/h, ${mainLanes} lane${mainLanes > 1 ? 's' : ''}`, results);
+    }
+  }
+  console.log();
+}
+if (!only.length || only.includes('lanes')) laneSweep();
+
+/**
+ * The most one junction can pass on its main street: fixed 60 s cycle split
+ * evenly, no turns, far more main-street demand than it can serve.
+ */
+function capacitySweep(): void {
+  console.log('Main-street capacity of one junction  [capacity]');
+  for (const mainLanes of [1, 2, 3]) {
+    const perHour: number[] = [];
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const w = new World(
+        { ...DEFAULT_SCENE, cols: 1, rows: 1, mainLanes, mainVolume: 3600, sideVolume: 100, leftTurn: 0, rightTurn: 0, seed },
+        { ...DEFAULT_SIGNALS, cycle: 60, mainShare: 0.5 },
+      );
+      const main = () => w.metrics.trips.filter((t) => t.from.endsWith('-east') || t.from.endsWith('-west')).length;
+      w.advance(WARMUP * 60);
+      const n0 = main();
+      w.advance(MINUTES * 60);
+      perHour.push(((main() - n0) / MINUTES) * 60);
+    }
+    console.log(`  ${mainLanes} lane${mainLanes > 1 ? 's' : ' '} each way: ${stats(perHour)} cars/h on Main Street`);
+  }
+  console.log();
+}
+if (!only.length || only.includes('capacity')) capacitySweep();
 for (const sc of SCENARIOS) {
   if (only.length && !only.includes(sc.key)) continue;
   console.log(`${sc.title}  [${sc.key}]`);
-  const variants: [string, Partial<Signals>][] = [[sc.labels?.[0] ?? 'A', sc.a]];
+  const variants: [string, Partial<Signals>][] = [[sc.labels?.[0] ?? (sc.sweep ? 'As set up' : 'A'), sc.a]];
   if (sc.b) variants.push([sc.labels?.[1] ?? 'B', sc.b]);
   for (const [label, sig] of variants) {
     if (sig.strategy === 'manual') {
@@ -131,6 +189,14 @@ for (const sc of SCENARIOS) {
       results.push(measure({ ...DEFAULT_SCENE, ...sc.scene, seed }, { ...DEFAULT_SIGNALS, ...sig }));
     }
     report(label, results);
+  }
+  // Street variations the scenario suggests trying, under plan A.
+  for (const v of sc.sweep ?? []) {
+    const results: Result[] = [];
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      results.push(measure({ ...DEFAULT_SCENE, ...sc.scene, ...v.scene, seed }, { ...DEFAULT_SIGNALS, ...sc.a }));
+    }
+    report(v.label, results);
   }
   if (sc.gridlockTiming) {
     // How long until the grid locks, with and without box blocking.

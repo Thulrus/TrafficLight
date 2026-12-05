@@ -31,7 +31,7 @@
             "type": "pickString",
             "description": "Scenario",
             "default": "green-wave",
-            "options": ["one-light", "rush-hour", "green-wave", "two-way", "too-close", "smart-grid", "gridlock", "you-vs-computer", "sandbox"]
+            "options": ["one-light", "turn-lanes", "more-lanes", "rush-hour", "green-wave", "two-way", "too-close", "smart-grid", "gridlock", "you-vs-computer", "sandbox"]
         }
     ]
 }

@@ -16,6 +16,12 @@ export interface Scene {
   spacing: number;
   /** km/h */
   speedLimit: number;
+  /** Through lanes in each direction on the main (east–west) streets. */
+  mainLanes: number;
+  /** Through lanes in each direction on the side (north–south) streets. */
+  sideLanes: number;
+  /** A left-turn bay on every approach, so turners queue out of the way. */
+  turnBays: boolean;
   /** Arrivals per hour at each main-street entry (east and west edges). */
   mainVolume: number;
   /** Arrivals per hour at each side-street entry (north and south edges). */
@@ -63,6 +69,9 @@ export const DEFAULT_SCENE: Scene = {
   rows: 2,
   spacing: 200,
   speedLimit: 50,
+  mainLanes: 1,
+  sideLanes: 1,
+  turnBays: false,
   mainVolume: 350,
   sideVolume: 220,
   leftTurn: 0.05,
@@ -87,6 +96,7 @@ export const LIMITS = {
   rows: [1, 5],
   spacing: [40, 400],
   speedLimit: [30, 70],
+  lanes: [1, 3],
   volume: [0, 1200],
   turn: [0, 0.4],
   cycle: [30, 150],

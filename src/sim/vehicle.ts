@@ -9,7 +9,7 @@
  * B_MAX, about the limit of real tyres on dry tarmac.
  */
 
-import type { Edge, Movement } from './network';
+import type { Edge, Link, Movement, Turn } from './network';
 import type { Rng } from './rng';
 import { between } from './rng';
 
@@ -22,6 +22,18 @@ export const STOPPED = 0.5;
 
 export class Vehicle {
   readonly id: number;
+  /**
+   * The turn wanted at each junction in turn, drawn once on arrival from the
+   * car's own random stream. Lanes are not part of it: which lane a car is
+   * in depends on the traffic around it, and so on the signals, so the
+   * concrete route below is rebuilt from the plan whenever the car changes
+   * lane. The plan is what two compared worlds share.
+   */
+  readonly intent: readonly Turn[];
+  /** The plan as it stands: a missed turn overwrites its entry. */
+  plan: Turn[];
+  /** Index into `plan` of the next junction's turn. */
+  hop = 0;
   route: Edge[];
   idx = 0;
   /** Position of the front bumper along the current edge, metres. */
@@ -44,7 +56,21 @@ export class Vehicle {
   /** When the car arrived at the edge of the network, wanting in. */
   readonly arrival: number;
   readonly entryId: string;
-  readonly freeFlowTime: number;
+  /** Free-flow time of the route as now planned; updated if it changes. */
+  freeFlowTime: number;
+
+  /** Simulation time of the last lane change. */
+  lastLaneChange = -Infinity;
+  /** The lane this car must get into and could not this tick. */
+  wantsLane: Link | null = null;
+  /** A car this one is letting in ahead of it from the next lane. */
+  yieldTo: Vehicle | null = null;
+  /**
+   * Drawing only: metres the car is still drawn to the right of its lane
+   * centre (negative: left), easing to zero after a lane change. The
+   * simulation moves a car between lanes in one step.
+   */
+  lat = 0;
 
   /** Committed to the movement ahead: will not stop for the stop line. */
   committed = false;
@@ -63,8 +89,10 @@ export class Vehicle {
   finished = false;
   private armed: boolean;
 
-  constructor(id: number, route: Edge[], rng: Rng, speedLimit: number, arrival: number, entryId: string) {
+  constructor(id: number, plan: Turn[], route: Edge[], rng: Rng, speedLimit: number, arrival: number, entryId: string) {
     this.id = id;
+    this.intent = [...plan];
+    this.plan = plan;
     this.route = route;
     this.arrival = arrival;
     this.entryId = entryId;
@@ -73,10 +101,22 @@ export class Vehicle {
     this.bComf = between(rng, 1.7, 2.3);
     this.T = between(rng, 1.0, 1.6);
     this.critGap = between(rng, 3.5, 5.5);
+    this.freeFlowTime = 0;
+    this.setRoute(route);
+    this.armed = false;
+  }
+
+  /** Replace the route (from the current edge on) and its free-flow time. */
+  setRoute(route: Edge[]): void {
+    this.route = route;
     let ff = 0;
     for (const e of route) ff += e.length / Math.min(this.v0, e.vMax);
     this.freeFlowTime = ff;
-    this.armed = false;
+  }
+
+  /** The turn wanted at the next junction. */
+  get wantTurn(): Turn {
+    return this.plan[this.hop] ?? 'through';
   }
 
   get edge(): Edge {

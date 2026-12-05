@@ -15,7 +15,7 @@
  */
 
 import type { Coordination, Signals } from './config';
-import type { Junction, Movement, Network } from './network';
+import { isMainArm, type Junction, type Movement, type Network } from './network';
 import { stream } from './rng';
 
 export const YELLOW = 3.5;
@@ -111,11 +111,13 @@ function offsetFor(
 function countApproaching(j: Junction, phase: number, zone: number): number {
   let n = 0;
   for (let arm = 0; arm < 4; arm++) {
-    const l = j.inLinks[arm];
-    if (!l || (arm === 0 || arm === 2 ? 0 : 1) !== phase) continue;
-    for (const v of l.vehicles) {
-      if (l.length - v.s <= zone) n++;
-      else break;
+    const road = j.inRoads[arm];
+    if (!road || (isMainArm(arm) ? 0 : 1) !== phase) continue;
+    for (const l of road.all) {
+      for (const v of l.vehicles) {
+        if (l.length - v.s <= zone) n++;
+        else break;
+      }
     }
   }
   return n;
@@ -127,10 +129,16 @@ function pressure(j: Junction, phase: number): number {
   for (const m of j.phases[phase]) {
     let up = 0;
     for (const v of m.inLink.vehicles) if (v.next === m) up++;
-    // Each outgoing link is fed by three movements here. Charging its
-    // whole occupancy to every one of them would count it three times.
-    const down = m.outLink.role === 'exit' ? 0 : m.outLink.vehicles.length;
-    p += up - down / 3;
+    // An outgoing lane is fed by several movements here (three, with one
+    // lane each way). Charging its whole occupancy to every one of them
+    // would count it several times over.
+    if (m.outLink.role === 'exit') {
+      p += up;
+    } else {
+      let feeders = 0;
+      for (const x of j.movements) if (x.outLink === m.outLink) feeders++;
+      p += up - m.outLink.vehicles.length / feeders;
+    }
   }
   return p;
 }

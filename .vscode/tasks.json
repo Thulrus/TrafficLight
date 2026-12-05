@@ -13,6 +13,8 @@
             "default": "green-wave",
             "options": [
                 "one-light",
+                "turn-lanes",
+                "more-lanes",
                 "rush-hour",
                 "green-wave",
                 "two-way",
@@ -85,9 +87,21 @@
             "problemMatcher": []
         },
         {
-            "label": "experiment: left-turn cost",
+            "label": "experiment: left-turn cost (shared lane vs turn bay)",
             "type": "shell",
             "command": "npm run experiment -- --seeds ${input:seeds} --minutes ${input:minutes} lefts",
+            "problemMatcher": []
+        },
+        {
+            "label": "experiment: lanes on a busy main street",
+            "type": "shell",
+            "command": "npm run experiment -- --seeds ${input:seeds} --minutes ${input:minutes} lanes",
+            "problemMatcher": []
+        },
+        {
+            "label": "experiment: junction capacity by lanes",
+            "type": "shell",
+            "command": "npm run experiment -- --seeds ${input:seeds} --minutes ${input:minutes} capacity",
             "problemMatcher": []
         },
         {

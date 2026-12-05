@@ -25,12 +25,16 @@ interface Watch {
   maxDecel: number;
   badCommits: CommitEvent[];
   staleHolds: number;
+  /** Cars in a turn bay before it opens, or anywhere in it but turning left. */
+  bayViolations: number;
+  /** Cars in a lane that does not lead where their route goes next. */
+  laneMismatches: number;
   arrivals: number;
 }
 
 /** Run a world while checking every invariant on every tick. */
 function watch(w: World, seconds: number): Watch {
-  const out: Watch = { overlaps: 0, conflictsOccupied: 0, maxDecel: 0, badCommits: [], staleHolds: 0, arrivals: 0 };
+  const out: Watch = { overlaps: 0, conflictsOccupied: 0, maxDecel: 0, badCommits: [], staleHolds: 0, bayViolations: 0, laneMismatches: 0, arrivals: 0 };
   w.onCommit = (e) => {
     const ok =
       e.light === 'green' ||
@@ -52,6 +56,12 @@ function watch(w: World, seconds: number): Watch {
         const b = e.vehicles[k];
         if (a.s - a.length - b.s < -0.01) out.overlaps++;
       }
+      if (e.kind !== 'link') continue;
+      for (const v of e.vehicles) {
+        if (e.bay && (v.s - v.length < e.opensAt - 1e-6 || v.wantTurn !== 'left')) out.bayViolations++;
+        const nx = v.next;
+        if (v.edge !== e || (nx && (nx.kind !== 'move' || nx.inLink !== e))) out.laneMismatches++;
+      }
     }
     for (const m of w.net.movements) {
       if (!m.vehicles.length) continue;
@@ -70,6 +80,12 @@ const CASES: [string, Partial<Scene>, Partial<Signals>][] = [
   ['close junctions, random offsets', { cols: 3, rows: 1, spacing: 50, mainVolume: 600, sideVolume: 250 }, { coordination: 'random' }],
   ['dense grid, drivers block the box', { cols: 3, rows: 3, spacing: 100, mainVolume: 700, sideVolume: 700, leftTurn: 0.15, rightTurn: 0.15, blockBox: true }, {}],
   ['heavy turning', { cols: 2, rows: 2, leftTurn: 0.35, rightTurn: 0.35, mainVolume: 400, sideVolume: 400 }, { strategy: 'actuated' }],
+  ['two lanes each way, single junction', { cols: 1, rows: 1, mainLanes: 2, sideLanes: 2, mainVolume: 900, sideVolume: 500, leftTurn: 0.1, rightTurn: 0.1 }, {}],
+  ['turn bays, single junction', { cols: 1, rows: 1, turnBays: true, mainVolume: 450, sideVolume: 250, leftTurn: 0.15, rightTurn: 0.1 }, {}],
+  ['three-lane main street with bays', { cols: 3, rows: 2, mainLanes: 3, turnBays: true, mainVolume: 1100, sideVolume: 250 }, { strategy: 'actuated' }],
+  ['two-lane grid, max pressure', { cols: 3, rows: 3, mainLanes: 2, sideLanes: 2, mainVolume: 700, sideVolume: 600 }, { strategy: 'pressure' }],
+  ['short blocks, two lanes and bays', { cols: 3, rows: 1, spacing: 50, mainLanes: 2, turnBays: true, mainVolume: 900, sideVolume: 250 }, { coordination: 'random' }],
+  ['heavy turning, two lanes and bays', { cols: 2, rows: 2, mainLanes: 2, sideLanes: 2, turnBays: true, leftTurn: 0.35, rightTurn: 0.35, mainVolume: 700, sideVolume: 700 }, { strategy: 'actuated' }],
 ];
 
 describe('physical invariants', () => {
@@ -86,6 +102,8 @@ describe('physical invariants', () => {
       it('conflicting movements are never occupied at once', () => expect(r.conflictsOccupied).toBe(0));
       it('nobody enters on red, or on a yellow they could stop for', () => expect(r.badCommits).toEqual([]));
       it('no vehicle that has left still holds a junction', () => expect(r.staleHolds).toBe(0));
+      it('every car is in a lane its next movement leaves from', () => expect(r.laneMismatches).toBe(0));
+      it('turn bays hold only left-turners, and only where the bay has opened', () => expect(r.bayViolations).toBe(0));
       it('nothing vanishes: every arrival is finished, driving, waiting or counted lost', () => {
         const accounted = w.metrics.trips.length + w.vehicles.length + w.waiting + w.metrics.overflow;
         expect(accounted).toBe(r.arrivals);
@@ -199,6 +217,8 @@ describe('reproducibility and fair comparison', () => {
     expect(a.metrics.trips).toEqual(b.metrics.trips);
   });
 
+  // Routes are planned as turns, and lanes chosen as traffic allows, so
+  // what two worlds must share is the plan and the driver, not the lanes.
   it('different signals face identical traffic: same arrivals, same intended routes', () => {
     const seen = (sig: Signals) => {
       const w = new World(sc, sig);
@@ -206,8 +226,8 @@ describe('reproducibility and fair comparison', () => {
       for (let i = 0; i < 400 / DT; i++) {
         w.step();
         for (const e of w.net.entries) {
-          for (const v of [...e.queue, ...e.link.vehicles]) {
-            out.set(`${v.entryId}#${v.arrival.toFixed(6)}`, v.route.map((r) => r.id).join(','));
+          for (const v of [...e.queue, ...e.road.all.flatMap((l) => l.vehicles)]) {
+            out.set(`${v.entryId}#${v.arrival.toFixed(6)}`, `${v.intent.join(',')}|${v.v0}|${v.critGap}`);
           }
         }
       }
@@ -270,6 +290,41 @@ describe('behaviour', () => {
       return n;
     };
     expect(served(false)).toBeGreaterThan(served(true) * 1.05);
+  });
+
+  it('with several lanes, drivers reach the lane for their turn', () => {
+    // A 200 m block is long enough to change lanes, even across a queue,
+    // because drivers let each other in. Measured during development:
+    // without that courtesy, 4% of trips on this grid missed a turn.
+    const w = new World(scene({ cols: 3, rows: 3, mainLanes: 2, sideLanes: 2, turnBays: true, mainVolume: 700, sideVolume: 600, leftTurn: 0.15, rightTurn: 0.15 }), sigs({ strategy: 'actuated' }));
+    w.advance(900);
+    expect(w.metrics.laneChanges).toBeGreaterThan(200);
+    expect(w.metrics.missedTurns).toBeLessThan(0.01 * w.metrics.trips.length);
+  });
+
+  it('a left-turn bay takes left-turners out of the way of through traffic', () => {
+    // Mean delay of trips that went straight through one junction.
+    const through = (turnBays: boolean) => {
+      let sum = 0;
+      let n = 0;
+      for (let seed = 1; seed <= 3; seed++) {
+        const w = new World(scene({ cols: 1, rows: 1, mainVolume: 450, sideVolume: 250, leftTurn: 0.12, rightTurn: 0, turnBays, seed }), sigs({}));
+        w.advance(300);
+        const start = w.metrics.trips.length;
+        w.advance(900);
+        for (const t of w.metrics.trips.slice(start)) {
+          // Through trips leave by the arm opposite the one they came from.
+          const exit = w.net.roads.find((r) => r.id === t.to)!;
+          const entry = w.net.entries.find((e) => e.id === t.from)!;
+          if (exit.fromArm === (entry.road.toArm + 2) % 4) {
+            sum += t.delay;
+            n++;
+          }
+        }
+      }
+      return sum / n;
+    };
+    expect(through(true)).toBeLessThan(through(false) * 0.8);
   });
 
   it('the headline delay is the mean of the trips it summarises', () => {

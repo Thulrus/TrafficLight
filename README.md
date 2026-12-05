@@ -17,6 +17,8 @@ or a gridlock actually works.
 - **Compare.** Run two signal plans side by side against *exactly the same
   cars*: same arrival times, same routes, same drivers. Any difference is
   down to the lights.
+- **Change the streets**: one to three lanes each way on the main and
+  side streets, and left-turn lanes at every junction.
 - **Run the lights yourself** and try to beat an actuated controller.
 - **Share a link.** Every setting lives in the URL, so a link reproduces a
   setup, and its traffic, exactly.
@@ -24,6 +26,8 @@ or a gridlock actually works.
 | Scenario | The question |
 | --- | --- |
 | One traffic light | How much traffic can one traffic light handle? |
+| Left-turn lanes | What is a lane of their own worth to left-turners, and everyone behind them? |
+| A wider street | Would a second lane fix a jammed main street? A third? |
 | Rush hour on Main Street | What does an even split cost when demand isn't even? |
 | The green wave | Does it matter when each light turns green? |
 | A wave both ways? | Can lights be timed to help both directions? |
@@ -39,18 +43,36 @@ Every number here comes from `npm run experiment`: 5 seeds, 10 simulated
 minutes each after a 5-minute warm-up, mean ± standard deviation across
 seeds. A difference smaller than the spread is not a finding.
 
+The signal comparisons below run with left-turn lanes, so that a few
+turners stuck at the front of a shared lane do not decide the result.
+
 | Scenario | Plan | Average delay per trip |
 | --- | --- | --- |
-| Rush hour (650 vs 150 cars/h) | Fixed, 50/50 split | 103 ± 21 s |
-| | Actuated | **42 ± 21 s** |
-| Green wave, six junctions | Uncoordinated | 89 ± 24 s eastbound · 106 ± 24 s westbound |
-| | Eastbound wave | **49 ± 12 s** eastbound · 110 ± 17 s westbound |
-| Two-way, 420 m spacing, 60 s cycle | All change together | 140 ± 19 s east · 145 ± 15 s west |
-| | Alternating | **60 ± 20 s** east · **61 ± 18 s** west |
-| Junctions 70 m apart | Independent timing | 78 ± 19 s |
-| | Change together | **54 ± 18 s** (within the spread: watch, don't assume) |
-| 3×3 grid, uneven demand | Fixed 60 s | 75 ± 7 s |
-| | Max pressure | **50 ± 6 s** |
+| Rush hour (650 vs 150 cars/h) | Fixed, 50/50 split | 51 ± 17 s (103 ± 21 s without turn lanes) |
+| | Actuated | **19 ± 3 s** |
+| Green wave, six junctions | Uncoordinated | 79 ± 20 s eastbound · 92 ± 23 s westbound |
+| | Eastbound wave | **38 ± 5 s** eastbound · 92 ± 3 s westbound |
+| Two-way, 420 m spacing, 60 s cycle | All change together | 126 ± 4 s east · 127 ± 4 s west |
+| | Alternating | **42 ± 4 s** east · **39 ± 7 s** west |
+| Junctions 70 m apart | Independent timing | 48 ± 17 s |
+| | Change together | **27 ± 3 s** |
+| 3×3 grid, uneven demand | Fixed 60 s | 62 ± 2 s |
+| | Max pressure | **43 ± 5 s** |
+
+Streets, under one fixed plan (`npm run experiment -- turn-lanes more-lanes lanes capacity`):
+
+| Situation | Streets | Result |
+| --- | --- | --- |
+| One junction, 12% turning left | Shared lane | 60 ± 24 s delay |
+| | Left-turn lanes | **26 ± 4 s** |
+| Same, 30% turning left | Shared lane | 106 ± 16 s |
+| | Left-turn lanes | **54 ± 17 s** (the turn lanes overflow) |
+| Three junctions, 1,200 cars/h on Main Street | 1 lane each way | 150 ± 8 s, 174 cars stuck outside |
+| | 2 lanes | **46 ± 1 s** |
+| | 3 lanes | **37 ± 1 s** |
+| Same at 1,800 cars/h | 2 lanes | 109 ± 6 s, 81 cars stuck outside |
+| | 3 lanes | **53 ± 3 s** |
+| One junction, saturated, 50/50 split | 1 / 2 / 3 lanes | 1,284 / 2,580 / 3,868 cars/h on Main Street |
 
 Gridlock, 3×3 grid at 550 cars/h per entry: drivers who block the box
 locked it after 10–13 minutes; drivers who kept it clear held out for
@@ -60,9 +82,12 @@ with nobody in any junction. Near capacity it keeps the grid flowing.
 
 Some results worth noticing: a one-way green wave did nothing at all for
 the other direction; reacting to traffic helps most when demand is uneven;
-and in the busiest even-demand grid tried during development, max
-pressure did no better than fixed timing while a simple actuated
-controller did.
+in the busiest even-demand grid tried during development, max pressure
+did no better than fixed timing while a simple actuated controller did;
+and once a street's queue clears every cycle, more lanes buy little,
+because lanes cannot shorten a red light. Left-turn lanes also made runs
+far more repeatable: with turners sharing a lane, a handful of them stuck
+at the front decided how a run went.
 
 ## The model
 
@@ -78,6 +103,17 @@ controller did.
   meanwhile, which also covers all-red clearance.
 - **Left turns** wait for a gap in oncoming traffic (a per-driver critical
   gap of 3.5–5.5 s), and can "sneak" through at the end of the green.
+- **Lanes.** Each lane is single-file. Left turns go from the left-turn
+  lane, or the innermost lane if there is none; right turns from the
+  outermost; straight on from any through lane. Drivers enter the lane
+  with most room, change lanes for their next turn, and move into a
+  shorter queue when it clearly pays. A lane change only uses a gap that
+  neither car needs to brake harder than 4 m/s² for, and drivers let a
+  car that has to change lanes in. A driver who still cannot reach the
+  right lane by the stop line goes where the lane goes; the app and the
+  experiments count these missed turns. There were practically none in
+  the measurements above; they happen mostly on blocks too short to
+  change lanes in.
 - **Signals**: fixed time (with coordination offsets computed from one
   network clock), actuated, max pressure, and manual. Every change of
   right of way goes through yellow and all-red, whatever the controller.
@@ -85,17 +121,21 @@ controller did.
   signals cannot affect. That is what makes comparisons fair.
 
 Measured saturation flow is about 1,550 cars per hour of green per lane,
-in the usual range for real urban lanes.
+in the usual range for real urban lanes. Two and three lanes pass 2.0 and
+3.0 times what one does.
 
 ### Simplifications
 
-One lane each way, no lane changing, no turn bays, no pedestrians, and
-grids only. Left turns share the through lane, which makes them costly:
-at a single junction, raising left turns from 0% to 8% raised the delay
-of *through* traffic by about 70% (21 s to 36 s), because of turners
-waiting in front of it (`npm run experiment -- lefts`, 5 seeds × 10 min). That is a
-real effect, and it is why turn bays exist, but this model cannot yet
-offer the fix.
+No pedestrians, no protected turn arrows (left turns always wait for a
+gap), grids only, and demand that stays fixed however good the streets
+get: in reality, extra lanes tend to attract extra traffic over time.
+Lane changes happen in one step, though the map eases them sideways.
+
+Without turn lanes, left turns share the innermost lane, which makes them
+costly. At a single junction, raising left turns from 0% to 12% raised
+the delay of *through* traffic from 21 s to 59 s, because of turners
+waiting in front of it; with a left-turn lane it rose only to 23 s
+(`npm run experiment -- lefts`, 5 seeds × 10 min).
 
 ## Development
 

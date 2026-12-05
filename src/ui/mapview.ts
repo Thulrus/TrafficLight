@@ -1,8 +1,8 @@
 /** Draws one world onto a canvas, with pan, zoom and junction picking. */
 
 import type { World } from '../sim/world';
-import { ARM_DIR, BOX_HALF, Junction, LANE_W, Movement } from '../sim/network';
-import { add, rightOf, scale, Vec, vec } from '../sim/geometry';
+import { ARM_DIR, Junction, LANE_W, Link, Road, Turn } from '../sim/network';
+import { add, rightOf, scale, sub, Vec, vec } from '../sim/geometry';
 import { lightFor } from '../sim/signals';
 import { CAR_WIDTH, Vehicle } from '../sim/vehicle';
 import { C, LIGHT_COLOR, speedColor } from './colors';
@@ -88,9 +88,9 @@ export class MapView {
   private junctionAt(px: number, py: number): Junction | null {
     if (!this.world) return null;
     const p = this.toWorld(px, py);
-    const r = BOX_HALF + Math.max(4, 10 / this.cam.zoom);
+    const pad = Math.max(4, 10 / this.cam.zoom);
     for (const j of this.world.net.junctions) {
-      if (Math.abs(p.x - j.center.x) < r && Math.abs(p.y - j.center.y) < r) return j;
+      if (Math.abs(p.x - j.center.x) < j.stop[0] + pad && Math.abs(p.y - j.center.y) < j.stop[1] + pad) return j;
     }
     return null;
   }
@@ -182,19 +182,22 @@ export class MapView {
     const px = 1 / z; // one screen pixel, in metres
 
     const net = world.net;
-    const roadW = 2 * LANE_W + 1;
 
     // Carriageway.
     ctx.lineCap = 'butt';
     ctx.strokeStyle = C.asphaltEdge;
-    ctx.lineWidth = roadW + 2 * px;
-    for (const r of net.roads) line(ctx, r.a, r.b);
+    for (const r of net.pavement) {
+      ctx.lineWidth = 2 * r.half + 1 + 2 * px;
+      line(ctx, r.a, r.b);
+    }
     ctx.strokeStyle = C.asphalt;
-    ctx.lineWidth = roadW;
-    for (const r of net.roads) line(ctx, r.a, r.b);
+    for (const r of net.pavement) {
+      ctx.lineWidth = 2 * r.half + 1;
+      line(ctx, r.a, r.b);
+    }
     ctx.fillStyle = C.asphalt;
     for (const j of net.junctions) {
-      roundRect(ctx, j.center.x - BOX_HALF, j.center.y - BOX_HALF, 2 * BOX_HALF, 2 * BOX_HALF, 5);
+      roundRect(ctx, j.center.x - j.stop[0], j.center.y - j.stop[1], 2 * j.stop[0], 2 * j.stop[1], 5);
       ctx.fill();
     }
 
@@ -203,36 +206,38 @@ export class MapView {
       ctx.setLineDash([3, 4]);
       ctx.strokeStyle = C.centreLine;
       ctx.lineWidth = 0.18;
-      for (const r of net.roads) line(ctx, r.a, r.b);
+      for (const r of net.pavement) line(ctx, r.a, r.b);
       ctx.setLineDash([]);
-      ctx.strokeStyle = C.laneEdge;
-      ctx.lineWidth = 0.12;
-      for (const r of net.roads) {
-        const d = norm(vec(r.b.x - r.a.x, r.b.y - r.a.y));
-        const n = rightOf(d);
-        for (const k of [-LANE_W, LANE_W]) line(ctx, add(r.a, scale(n, k)), add(r.b, scale(n, k)));
-      }
+      for (const road of net.roads) drawRoadMarkings(ctx, road, z);
     }
 
-    // Stop lines, coloured by the light they obey, and signal heads.
+    // Stop lines across each approach, coloured by the light they obey,
+    // and signal heads.
     for (const j of net.junctions) {
       for (let arm = 0; arm < 4; arm++) {
-        if (!j.inLinks[arm]) continue;
-        const m = j.movements.find((x) => x.inArm === arm) as Movement;
-        const color = LIGHT_COLOR[lightFor(m)];
+        const road = j.inRoads[arm];
+        if (!road) continue;
+        const color = LIGHT_COLOR[lightFor(road.lanes[0].moves[0])];
         const u = ARM_DIR[arm];
         const side = rightOf(scale(u, -1));
-        const base = add(j.center, scale(u, BOX_HALF));
+        const base = add(j.center, scale(u, j.stop[arm]));
+        const outer = Math.max(...road.all.map((l) => l.offset)) + LANE_W / 2;
         ctx.strokeStyle = color;
         ctx.lineWidth = Math.max(0.6, 2.5 * px);
-        line(ctx, add(base, scale(side, 0.2)), add(base, scale(side, LANE_W)));
-        const head = add(add(j.center, scale(u, BOX_HALF + 1.6)), scale(side, LANE_W + 1.6));
+        line(ctx, add(base, scale(side, 0.2)), add(base, scale(side, outer)));
+        const head = add(add(j.center, scale(u, j.stop[arm] + 1.6)), scale(side, outer + 1.6));
         ctx.fillStyle = '#0b0f14';
         circle(ctx, head, Math.max(1.4, 4 * px));
         ctx.fill();
         ctx.fillStyle = color;
         circle(ctx, head, Math.max(1, 3 * px));
         ctx.fill();
+        // Which turns each lane allows, once there is room to read them.
+        if (z > 2.5 && road.all.length > 1) {
+          ctx.strokeStyle = C.laneEdge;
+          ctx.lineWidth = 0.25;
+          for (const l of road.all) laneArrows(ctx, l);
+        }
       }
     }
 
@@ -247,7 +252,7 @@ export class MapView {
       const L = v.length;
       const W = CAR_WIDTH;
       const minPx = 3 * px;
-      roundRect(ctx, -Math.max(L, minPx * 1.6) / 2, -Math.max(W, minPx) / 2, Math.max(L, minPx * 1.6), Math.max(W, minPx), 0.6);
+      roundRect(ctx, -Math.max(L, minPx * 1.6) / 2, p.lat - Math.max(W, minPx) / 2, Math.max(L, minPx * 1.6), Math.max(W, minPx), 0.6);
       ctx.fill();
       ctx.restore();
     }
@@ -257,7 +262,7 @@ export class MapView {
       if (j === this.hover || j === this.selected) {
         ctx.strokeStyle = j === this.selected ? C.text : 'rgba(255,255,255,0.6)';
         ctx.lineWidth = 2 * px;
-        roundRect(ctx, j.center.x - BOX_HALF - 3, j.center.y - BOX_HALF - 3, 2 * BOX_HALF + 6, 2 * BOX_HALF + 6, 6);
+        roundRect(ctx, j.center.x - j.stop[0] - 3, j.center.y - j.stop[1] - 3, 2 * j.stop[0] + 6, 2 * j.stop[1] + 6, 6);
         ctx.stroke();
       }
     }
@@ -267,10 +272,10 @@ export class MapView {
     const toScreen = (p: Vec) => vec((p.x - this.cam.cx) * z + this.w / 2, (p.y - this.cam.cy) * z + this.h / 2);
     ctx.font = '600 11px system-ui, sans-serif';
     ctx.textBaseline = 'middle';
-    if (z * BOX_HALF > 6) {
+    if (z * 9 > 6) {
       ctx.fillStyle = C.muted;
       for (const j of net.junctions) {
-        const s = toScreen(vec(j.center.x - BOX_HALF - 2, j.center.y - BOX_HALF - 2));
+        const s = toScreen(vec(j.center.x - j.stop[0] - 2, j.center.y - j.stop[1] - 2));
         ctx.textAlign = 'right';
         ctx.fillText(j.name, s.x, s.y);
       }
@@ -279,7 +284,7 @@ export class MapView {
     for (const e of net.entries) {
       if (!e.queue.length) continue;
       // Near the visible end of the entry road, not its far end off-screen.
-      const s = toScreen(e.link.path.pointAt(Math.max(0, e.link.length - 95)));
+      const s = toScreen(e.road.lanes[0].path.pointAt(Math.max(0, e.road.length - 95)));
       const text = `+${e.queue.length}`;
       const tw = ctx.measureText(text).width + 10;
       ctx.fillStyle = 'rgba(239,68,68,0.9)';
@@ -289,7 +294,7 @@ export class MapView {
       ctx.fillText(text, s.x, s.y + 0.5);
     }
     if (this.hover && this.clickHint) {
-      const s = toScreen(vec(this.hover.center.x, this.hover.center.y + BOX_HALF + 4));
+      const s = toScreen(vec(this.hover.center.x, this.hover.center.y + this.hover.stop[1] + 4));
       ctx.font = '500 12px system-ui, sans-serif';
       const tw = ctx.measureText(this.clickHint).width + 14;
       ctx.fillStyle = 'rgba(15,23,32,0.92)';
@@ -301,8 +306,73 @@ export class MapView {
   }
 }
 
+/**
+ * One direction's lane markings: dashed lines between lanes, a solid edge,
+ * and, where the street has turn bays, the painted median that becomes the
+ * bay for the last stretch before the stop line.
+ */
+function drawRoadMarkings(ctx: CanvasRenderingContext2D, road: Road, z: number): void {
+  const l0 = road.lanes[0];
+  const a = l0.path.pointAt(0);
+  const b = l0.path.pointAt(l0.length);
+  const d = norm(sub(b, a));
+  const n = rightOf(d);
+  // Back to the centre line, then out by any offset.
+  const at = (s: number, off: number) => add(add(a, scale(d, s)), scale(n, off - l0.offset));
+  const L = road.length;
+  const inner = Math.min(...road.lanes.map((l) => l.offset)) - LANE_W / 2;
+  ctx.strokeStyle = C.laneEdge;
+  ctx.lineWidth = 0.12;
+  line(ctx, at(0, inner + road.lanes.length * LANE_W), at(L, inner + road.lanes.length * LANE_W));
+  ctx.setLineDash([3, 4]);
+  for (let i = 1; i < road.lanes.length; i++) line(ctx, at(0, inner + i * LANE_W), at(L, inner + i * LANE_W));
+  ctx.setLineDash([]);
+  if (inner > 0) {
+    // Median zone: hatched where there is no bay, a lane where there is.
+    const opens = road.bay ? road.bay.opensAt : L;
+    line(ctx, at(0, inner), at(L, inner));
+    ctx.save();
+    ctx.beginPath();
+    const q = [at(0, 0), at(opens, 0), at(opens, inner), at(0, inner)];
+    ctx.moveTo(q[0].x, q[0].y);
+    for (const p of q.slice(1)) ctx.lineTo(p.x, p.y);
+    ctx.closePath();
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(201,162,39,0.35)';
+    ctx.lineWidth = 0.15;
+    for (let s = -inner; s < opens; s += z > 3 ? 2 : 4) line(ctx, at(s, 0), at(s + inner, inner));
+    ctx.restore();
+  }
+}
+
+/** Small arrows painted near the stop line, one per permitted turn. */
+function laneArrows(ctx: CanvasRenderingContext2D, l: Link): void {
+  const tip = l.path.pointAt(l.length - 3);
+  const d = l.path.headingAt(l.length - 3);
+  const left = scale(rightOf(d), -1);
+  const base = add(tip, scale(d, -3.2));
+  const mid = add(tip, scale(d, -1.4));
+  line(ctx, base, mid);
+  const head = (p: Vec, dir: Vec) => {
+    const s = rightOf(dir);
+    line(ctx, p, add(add(p, scale(dir, -0.6)), scale(s, 0.45)));
+    line(ctx, p, add(add(p, scale(dir, -0.6)), scale(s, -0.45)));
+  };
+  for (const t of l.turns as Turn[]) {
+    if (t === 'through') {
+      line(ctx, mid, tip);
+      head(tip, d);
+    } else {
+      const side = t === 'left' ? left : scale(left, -1);
+      const end = add(mid, scale(side, 1.1));
+      line(ctx, mid, end);
+      head(end, side);
+    }
+  }
+}
+
 /** Centre and heading of a car, from where its front and back really are. */
-function pose(v: Vehicle): { c: Vec; angle: number } {
+function pose(v: Vehicle): { c: Vec; angle: number; lat: number } {
   const e = v.edge;
   const front = e.path.pointAt(v.s);
   let back: Vec;
@@ -312,7 +382,7 @@ function pose(v: Vehicle): { c: Vec; angle: number } {
     const prev = v.route[v.idx - 1];
     back = prev.path.pointAt(prev.length + bs);
   }
-  return { c: vec((front.x + back.x) / 2, (front.y + back.y) / 2), angle: Math.atan2(front.y - back.y, front.x - back.x) };
+  return { c: vec((front.x + back.x) / 2, (front.y + back.y) / 2), angle: Math.atan2(front.y - back.y, front.x - back.x), lat: v.lat };
 }
 
 function norm(d: Vec): Vec {

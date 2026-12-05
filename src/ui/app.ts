@@ -357,6 +357,14 @@ export class App {
         onChange: (v) => this.setScene({ spacing: v }),
       }).el,
       slider({ label: 'Speed limit', min: LIMITS.speedLimit[0], max: LIMITS.speedLimit[1], step: 5, value: sc.speedLimit, format: kmh, onChange: (v) => this.setScene({ speedLimit: v }) }).el,
+      slider({ label: 'Lanes on Main Street', min: LIMITS.lanes[0], max: LIMITS.lanes[1], step: 1, value: sc.mainLanes, format: (v) => `${v} each way`, onChange: (v) => this.setScene({ mainLanes: v }) }).el,
+      slider({ label: 'Lanes on side streets', min: LIMITS.lanes[0], max: LIMITS.lanes[1], step: 1, value: sc.sideLanes, format: (v) => `${v} each way`, onChange: (v) => this.setScene({ sideLanes: v }) }).el,
+      toggle({
+        label: 'Left-turn lanes',
+        value: sc.turnBays,
+        hint: 'A short extra lane before each junction where left-turners wait for a gap, out of everyone else’s way.',
+        onChange: (v) => this.setScene({ turnBays: v }, true),
+      }).el,
     );
 
     const traffic = h(
@@ -365,7 +373,16 @@ export class App {
       h('h3', {}, 'Traffic'),
       slider({ label: 'Main street traffic', min: LIMITS.volume[0], max: LIMITS.volume[1], step: 10, value: sc.mainVolume, format: vph, hint: 'Arriving at each end of every east–west street.', onChange: (v) => this.setScene({ mainVolume: v }) }).el,
       slider({ label: 'Side street traffic', min: LIMITS.volume[0], max: LIMITS.volume[1], step: 10, value: sc.sideVolume, format: vph, hint: 'Arriving at each end of every north–south street.', onChange: (v) => this.setScene({ sideVolume: v }) }).el,
-      slider({ label: 'Turning left', min: LIMITS.turn[0], max: LIMITS.turn[1], step: 0.01, value: sc.leftTurn, format: pct, hint: 'At each junction. Left turns wait for a gap in oncoming traffic, and so does everyone behind them.', onChange: (v) => this.setScene({ leftTurn: v }) }).el,
+      slider({
+        label: 'Turning left',
+        min: LIMITS.turn[0],
+        max: LIMITS.turn[1],
+        step: 0.01,
+        value: sc.leftTurn,
+        format: pct,
+        hint: sc.turnBays ? 'At each junction. Left turns wait for a gap in oncoming traffic, in their own lane.' : 'At each junction. Left turns wait for a gap in oncoming traffic, and so does everyone behind them in that lane.',
+        onChange: (v) => this.setScene({ leftTurn: v }),
+      }).el,
       slider({ label: 'Turning right', min: LIMITS.turn[0], max: LIMITS.turn[1], step: 0.01, value: sc.rightTurn, format: pct, onChange: (v) => this.setScene({ rightTurn: v }) }).el,
       toggle({ label: 'Drivers block the box', value: sc.blockBox, hint: 'Enter a junction even with no room on the far side.', onChange: (v) => this.setScene({ blockBox: v }, true) }).el,
       h(
@@ -421,7 +438,7 @@ export class App {
         share.el,
         coord.el,
         wave.el,
-        h('div', { class: 'meters' }, mMain.el, mSide.el, h('p', { class: 'hint' }, 'Arriving traffic against what the green can pass, straight through. Over 100% means the queue can never clear. Left turns lower capacity further.')),
+        h('div', { class: 'meters' }, mMain.el, mSide.el, h('p', { class: 'hint' }, 'Arriving traffic against what the green can pass, straight through. Over 100% means the queue can never clear. Left turns waiting in a shared lane lower it further.')),
         h(
           'button',
           {
@@ -469,10 +486,10 @@ export class App {
       if (sel) {
         clear(l.info);
         const world = this.worlds[side];
-        const queues = sel.inLinks.map((link, arm) => {
-          if (!link) return null;
+        const queues = sel.inRoads.map((road, arm) => {
+          if (!road) return null;
           let n = 0;
-          for (const v of link.vehicles) if (v.v < 0.5) n++;
+          for (const l of road.all) for (const v of l.vehicles) if (v.v < 0.5) n++;
           return `${['E', 'N', 'W', 'S'][arm]} ${n}`;
         });
         l.info.append(h('b', {}, `Junction ${sel.name}`), h('div', {}, describeJunction(sel)));
@@ -509,6 +526,11 @@ export class App {
       ['Cars on the streets', (_x, w) => String(w.vehicles.length), null, false],
       ['Waiting to get in', (_x, w) => String(w.waiting), null, false],
     ];
+    // Only where it can happen: cars in the wrong lane for their turn.
+    const sc = this.state.scene;
+    if (sc.mainLanes > 1 || sc.sideLanes > 1 || sc.turnBays) {
+      rows.push(['Turns missed (wrong lane)', (_x, w) => String(w.metrics.missedTurns), null, false]);
+    }
     clear(this.results);
     const table = h('table', { class: 'results' });
     if (b && hb) {
@@ -629,6 +651,7 @@ export class App {
         h('p', {}, 'Compare runs a second set of signals against exactly the same cars: same arrival times, same routes, same drivers. Any difference is down to the lights. Runs still vary, so let them go a few minutes and try another seed before trusting a difference.'),
         h('h4', {}, 'The model'),
         h('p', {}, 'Cars follow the Intelligent Driver Model in metres and seconds, with braking limited to what tyres can do, so yellow lights have a real dilemma zone. A left turn waits for a gap in oncoming traffic. Nobody enters a junction while a conflicting movement is using it.'),
+        h('p', {}, 'With more than one lane, drivers pick the lane their next turn needs, and change lanes into gaps they can take without hard braking; others let them in. A driver who cannot reach the right lane in time goes the way the lane goes, and the results count it as a missed turn.'),
         h('p', {}, h('a', { href: REPO, target: '_blank', rel: 'noopener' }, 'Source code and measurements on GitHub')),
       ),
     );
