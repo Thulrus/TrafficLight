@@ -1,232 +1,99 @@
 {
-    // Tasks are part of the app's surface area: anything you can do from the
+    // Tasks are part of the project's surface: anything you do from the
     // command line should be runnable from here. When you add a capability
-    // (a new sweep axis, a new scenario, a new entry point), add or update
-    // the matching task in the same change. See CLAUDE.md.
+    // (a scenario, a script, an analysis), add or update its task in the same
+    // change. See CLAUDE.md.
     "version": "2.0.0",
     "inputs": [
         {
-            // Kept in sync with scenarios.SCENARIOS.
+            // Kept in sync with src/scenarios.ts.
             "id": "scenario",
             "type": "pickString",
-            "description": "Scenario to run",
-            "default": "scheme_shootout",
+            "description": "Scenario to measure",
+            "default": "green-wave",
             "options": [
-                "free_flow",
-                "the_knee",
-                "hysteresis",
-                "asymmetric",
-                "arterial",
+                "one-light",
+                "rush-hour",
+                "green-wave",
+                "two-way",
+                "too-close",
+                "smart-grid",
                 "gridlock",
-                "left_turns",
-                "incident",
-                "scheme_shootout"
+                "you-vs-computer",
+                "sandbox"
             ]
         },
         {
             "id": "seeds",
             "type": "promptString",
-            "description": "Replications per configuration (differences smaller than the reported spread are not real)",
-            "default": "3"
+            "description": "Seeds per configuration (differences smaller than the reported spread are not real)",
+            "default": "5"
         },
         {
-            "id": "duration",
+            "id": "minutes",
             "type": "promptString",
-            "description": "Measured seconds per run (excludes warmup)",
-            "default": "300"
-        },
-        {
-            "id": "sweepRange",
-            "type": "promptString",
-            "description": "Sweep range as LO:HI:N",
-            "default": "0.3:1.5:13"
+            "description": "Simulated minutes measured per run, after warm-up",
+            "default": "10"
         }
     ],
     "tasks": [
-        // ── Environment ──────────────────────────────────────────────
         {
-            "label": "venv: create",
+            "label": "setup: install",
             "type": "shell",
-            "command": "python3 -m venv .venv && echo 'venv created at .venv'",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "none",
-            "presentation": { "reveal": "always", "panel": "shared" },
+            "command": "npm ci",
             "problemMatcher": []
         },
         {
-            // Single source of truth for dependencies is requirements.txt.
-            "label": "venv: install deps",
+            "label": "run: dev server",
             "type": "shell",
-            "command": ".venv/bin/python3 -m pip install -r requirements.txt",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "none",
-            "presentation": { "reveal": "always", "panel": "shared" },
-            "problemMatcher": []
-        },
-        {
-            "label": "venv: setup (create + install deps)",
-            "type": "shell",
-            "command": "echo 'Setup complete.'",
-            "dependsOn": ["venv: create", "venv: install deps"],
-            "dependsOrder": "sequence",
-            "group": "none",
-            "presentation": { "reveal": "always", "panel": "shared" },
-            "problemMatcher": []
-        },
-
-        // ── Run the app ──────────────────────────────────────────────
-        {
-            "label": "run: app",
-            "type": "shell",
-            "command": ".venv/bin/python3 main.py",
-            "options": { "cwd": "${workspaceFolder}" },
+            "command": "npm run dev",
+            "isBackground": true,
             "group": { "kind": "build", "isDefault": true },
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
-            "problemMatcher": []
+            "problemMatcher": {
+                "owner": "vite",
+                "pattern": { "regexp": "^x^" },
+                "background": {
+                    "activesBegin": ".",
+                    "beginsPattern": "VITE",
+                    "endsPattern": "Local:"
+                }
+            }
         },
-
-        // ── Tests ────────────────────────────────────────────────────
         {
-            // Physical invariants and instrumentation honesty. Slow (~70s):
-            // most tests simulate minutes of traffic.
+            "label": "run: build and preview",
+            "type": "shell",
+            "command": "npm run build && npm run preview",
+            "problemMatcher": ["$tsc"]
+        },
+        {
             "label": "test: all",
             "type": "shell",
-            "command": ".venv/bin/python3 -m pytest tests/ -q",
-            "options": { "cwd": "${workspaceFolder}" },
+            "command": "npm test",
             "group": { "kind": "test", "isDefault": true },
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
             "problemMatcher": []
         },
         {
-            // Skips the parametrised per-scheme sweeps and the capacity
-            // calibration, which are the expensive ones.
-            "label": "test: fast",
+            "label": "test: typecheck",
             "type": "shell",
-            "command": ".venv/bin/python3 -m pytest tests/ -q -k 'not overlaps and not red_light and not capacity_estimate'",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "test",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
+            "command": "npx tsc --noEmit -p .",
+            "problemMatcher": ["$tsc"]
+        },
+        {
+            "label": "experiment: every scenario",
+            "type": "shell",
+            "command": "npm run experiment -- --seeds ${input:seeds} --minutes ${input:minutes}",
             "problemMatcher": []
         },
         {
-            // Runs every scenario for 45 simulated seconds, drawing every
-            // frame and cycling all four tabs. Long enough that vehicles
-            // complete trips, which is where the lifecycle bugs live: a
-            // two-second version of this passed while the app crashed ten
-            // seconds in. Fails if any scenario serves nobody.
-            "label": "test: headless smoke",
+            "label": "experiment: left-turn cost",
             "type": "shell",
-            "command": "SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy .venv/bin/python3 smoke.py",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "test",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
-            "problemMatcher": []
-        },
-
-        // ── Experiments (headless; write CSV into runs/) ──────────────
-        {
-            // The headline result: the ranking of control schemes flips
-            // between balanced and asymmetric demand.
-            "label": "experiment: compare control schemes",
-            "type": "shell",
-            "command": ".venv/bin/python3 -u experiment.py --scenario ${input:scenario} --seeds ${input:seeds} --duration ${input:duration} --out runs/${input:scenario}_schemes.csv",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "test",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
+            "command": "npm run experiment -- --seeds ${input:seeds} --minutes ${input:minutes} lefts",
             "problemMatcher": []
         },
         {
-            // Throughput tracks demand until it doesn't. Locates the knee.
-            "label": "experiment: sweep demand (find the knee)",
+            "label": "experiment: one scenario",
             "type": "shell",
-            "command": ".venv/bin/python3 -u experiment.py --scenario ${input:scenario} --sweep-load ${input:sweepRange} --seeds ${input:seeds} --duration ${input:duration} --out runs/${input:scenario}_load.csv",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "test",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
-            "problemMatcher": []
-        },
-        {
-            "label": "experiment: sweep green time",
-            "type": "shell",
-            "command": ".venv/bin/python3 -u experiment.py --scenario ${input:scenario} --sweep-green 8:40:9 --seeds ${input:seeds} --duration ${input:duration} --out runs/${input:scenario}_green.csv",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "test",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
-            "problemMatcher": []
-        },
-        {
-            // Offsets only pay when junction travel time is a large share of
-            // the cycle. Run this against 'arterial' to see the effect.
-            "label": "experiment: sweep green wave",
-            "type": "shell",
-            "command": ".venv/bin/python3 -u experiment.py --scenario ${input:scenario} --sweep-offset 20:200:10 --seeds ${input:seeds} --duration ${input:duration} --out runs/${input:scenario}_wave.csv",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "test",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
-            "problemMatcher": []
-        },
-        {
-            // Validates the demand axis: the analytic estimate in capacity.py
-            // against what the network actually serves when oversaturated.
-            "label": "experiment: validate capacity model",
-            "type": "shell",
-            "command": "SDL_VIDEODRIVER=dummy .venv/bin/python3 -c \"import capacity; [print(f'green={g:4.0f}s  estimate={capacity.estimate_capacity(8, green_time=g):.2f}  measured={capacity.measure_capacity(green_time=g):.2f} cars/s') for g in (12.0, 18.0, 30.0)]\"",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "test",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
-            "problemMatcher": []
-        },
-
-        // ── Profiling ────────────────────────────────────────────────
-        {
-            // The sim is O(cars) per tick via the per-segment spatial index.
-            // If this shows _scan_ahead dominating again, the index broke.
-            "label": "profile: simulation hot path",
-            "type": "shell",
-            "command": "SDL_VIDEODRIVER=dummy .venv/bin/python3 -c \"import cProfile, pstats, time; from world import Settings, build_world; net, g, s, r = build_world(Settings(cols=3, rows=3, load=0.9)); [net.update(1/50) for _ in range(1500)]; t0 = time.perf_counter(); cProfile.run('[net.update(1/50) for _ in range(2000)]', '/tmp/tl.prof'); print(f'{2000/(time.perf_counter()-t0):.0f} ticks/s with {len(net.cars)} cars'); pstats.Stats('/tmp/tl.prof').sort_stats('tottime').print_stats(10)\"",
-            "options": { "cwd": "${workspaceFolder}" },
-            "group": "none",
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated",
-                "clear": true
-            },
+            "command": "npm run experiment -- --seeds ${input:seeds} --minutes ${input:minutes} ${input:scenario}",
             "problemMatcher": []
         }
     ]

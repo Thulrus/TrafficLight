@@ -4,205 +4,136 @@ Guidance for working in this repository.
 
 ## What this is
 
-An interactive simulation of signalised road networks, built to make traffic
-dynamics **measurable**, not just watchable. The engine was always capable of
-interesting behaviour; the value of the project lives in the instrumentation
-that reveals it. Treat "can you see it?" and "can you measure it?" as part of
-the definition of done for any feature.
+A browser-based traffic signal simulator, deployed to GitHub Pages, for
+the curious public and for teachers. It exists to make traffic dynamics
+**measurable**, not just watchable: "can you see it?" and "can you measure
+it?" are both part of done for any feature.
 
-Run it: `python main.py`. Tests: `python -m pytest tests/ -q`.
-Pre-flight: `python smoke.py` (headless; runs every scenario long enough for
-vehicles to complete trips).
+```bash
+npm run dev          # dev server
+npm test             # vitest: invariants, scenarios, links
+npm run experiment   # replicated headless measurements
+npm run build        # typecheck + static build to dist/
+```
 
-## Environment
-
-- **`.venv` is the canonical virtualenv.** `settings.json`, `tasks.json` and
-  `launch.json` all point at `.venv/bin/python3`. There is a stale `.venv2`
-  from earlier work; it is gitignored and can be deleted.
-- Dependencies live in `requirements.txt` and nowhere else. Do not add a
-  `pip install <pkg>` to a task — add the package to `requirements.txt`.
-- Anything headless needs `SDL_VIDEODRIVER=dummy` (and usually
-  `SDL_AUDIODRIVER=dummy`) or pygame will try to open a window.
-
-## VS Code tasks are part of the app's surface
-
-**When you add a capability, add or update the matching task in the same
-change.** `.vscode/tasks.json` is not incidental configuration; it is how
-this project is driven day to day, and a task that references a deleted
-module is worse than no task at all. Concretely:
-
-- A new entry point, sweep axis, or analysis → a new task under the matching
-  prefix (`run:`, `test:`, `experiment:`, `profile:`).
-- A new scenario in `scenarios.py` → add its key to the `scenario` input's
-  `options` list in `tasks.json`.
-- A renamed or deleted module → fix every task and launch config that names
-  it, in the same commit.
-- Prefer `inputs` (pickString / promptString) over hardcoding parameters, so
-  one task covers the whole axis.
-- Keep `launch.json` in step: if something is worth a task, it is usually
-  worth a way to debug it.
-
-Verify a task by running its command in a shell before committing — and make
-sure it runs long enough to mean something. The original smoke task stepped
-each scenario for two simulated seconds, less than the time for any vehicle
-to complete a trip, so it passed while the app crashed ten seconds in. A
-check that never reaches the interesting part of the lifecycle is worse than
-no check, because it is trusted.
-
-Prefer a small script (`smoke.py`) over a long inline `python -c` for
-anything non-trivial: one-liners hide quoting bugs and cannot be tested.
+Pushing to `main` tests, builds and deploys (`.github/workflows/deploy.yml`).
+A failing test blocks the deploy; keep it that way.
 
 ## Architecture
 
-Cars live on a directed lane graph, positioned as `(segment, dist_along)`.
-Blocking is resolved through a **per-segment spatial index** rebuilt once per
-tick, so a car sees whatever is genuinely ahead regardless of which approach
-that vehicle came from.
+`src/sim/` is the simulation and must never touch the DOM: tests and the
+experiment runner import it under Node. `src/ui/` renders and controls it.
 
 | Module | Role |
 | --- | --- |
-| `network.py` | `LaneSegment`, `SignalGroup`, `ConflictZone`, `Network`, spatial index |
-| `car2.py` | Car following (IDM-lite) and every rule that stops a car |
-| `phases2.py` | `PhaseManager` — six control schemes, coordination offsets |
-| `intersection2.py` | Junction geometry, permissive & protected-left phasing |
-| `grid_builder.py` | M×N grid construction, stochastic multi-hop routing |
-| `spawner.py` | Per-entry demand, pending queue, unmet-demand accounting |
-| `capacity.py` | Analytic capacity model behind the demand axis |
-| `world.py` | `Settings` → a seeded, reproducible world |
-| `metrics.py` | Time series, fundamental diagram, space-time, per-junction stats |
-| `charts.py` | Chart widgets, congestion ramp, categorical palette |
-| `renderer.py` | Roads, vehicles, signals, congestion heatmap |
-| `ui2.py` / `ui_panels.py` | Widget primitives / tabbed panels |
-| `experiment.py` | Headless runner, replication, sweeps, CSV |
-| `scenarios.py` | Named situations, each posing a question |
-| `main.py` | Application, fixed-timestep loop |
-| `smoke.py` | Headless pre-flight: every scenario, drawn, past first exits |
+| `sim/geometry.ts` | Vectors, paths. `rightOf()` is the single source of handedness |
+| `sim/network.ts` | Grid construction; junctions from one rotated arm; derived conflicts |
+| `sim/vehicle.ts` | Vehicle state, IDM, driver traits |
+| `sim/signals.ts` | Controllers + the yellow/all-red state machine; offsets |
+| `sim/world.ts` | The tick: decisions, accelerations, moves, transitions, metrics |
+| `sim/metrics.ts` | Trips, time series, space-time trace |
+| `sim/capacity.ts` | Measured saturation flow, load meter, Webster |
+| `sim/rng.ts` | Seeded, labelled random streams |
+| `scenarios.ts` | Scenarios: a question each, explanations quoting measurements |
+| `ui/app.ts` | Layout, loop, wiring state to worlds |
+| `ui/state.ts` | App state and its URL encoding |
+| `ui/mapview.ts`, `ui/charts.ts` | Canvas rendering |
 
-`world.build_world(Settings)` is the **only** way a network gets built. The
-app, the experiment runner and the in-app A/B all go through it — two runs
-are only comparable if they were constructed identically. Do not add a second
-construction path.
+`new World(scene, signals)` is the **only** way to build a simulation. The
+app, the tests and the experiment runner all use it, so their numbers are
+comparable. Do not add a second construction path. The old Python version
+had two, which is how its app and its experiments came to run different
+green waves.
 
 ## Conventions
 
-**Measure before you claim.** Every performance and behavioural statement in
-`README.md` and `PLAN.md` is backed by a run of `experiment.py` and cites its
-seed count and duration. If you write a comment or doc line asserting that
-something helps, run it first. Several plausible-sounding claims in this
-project turned out to be false when measured, and one — an unconditional
-keep-box-clear rule — actively caused the deadlock it was meant to prevent.
-Correct the claim to match the measurement rather than quietly dropping it;
-the negative result is usually the interesting part.
+**Measure before you claim.** Any number in `README.md` or a scenario's
+`explain` text comes from `npm run experiment` and says how it was
+measured. If you change the model, re-run it and correct the text. A
+negative result is a result: a one-way green wave doing nothing for the
+other direction is one of the best things the app shows.
 
-**Replicate.** A single run can differ 15% from the next. Use 3+ seeds and
-report the spread. `experiment.py` does this and marks the best value per
-column; differences smaller than the spread are not real.
+**Replicate, and warm up.** Runs vary by ±20% or more. Use 5 seeds and
+report the spread; differences inside it are not findings. Networks start
+empty, so measurement starts after a warm-up.
 
-**Warm up.** A network starts empty, and an empty network has no delay.
-`run_once` discards a warmup period; anything that measures steady state
-must do the same.
+**Comparisons must be fair.** Every random draw comes from a stream named
+for what it is for (`arrivals:<entry>`, `vehicle:<entry>:<k>`), so two
+worlds with different signals see identical traffic. Never draw traffic
+randomness from a shared stream; never let signal logic consume random
+numbers that traffic depends on. A test enforces this.
 
-**Keep distinct facts distinct.** `Car.constraint` (what limits a car) and
-`Car.motion` (how it is actually moving) are separate fields because
-conflating them made free-flowing traffic render as "waiting" and stopped
-cars render as "moving" — and every statistic inherited the error. Resist
-re-merging them for convenience.
+**Determinism.** Fixed 0.1 s steps; same settings, same run, exactly.
 
-**Never discard data silently.** When offered demand exceeds what the network
-can accept, that is a result (`total_dropped`), not an error to swallow.
+**Physical units.** Metres, seconds, m/s. Braking is capped at `B_MAX`.
+A car that would need more is clamped and counted in `hardBrakes`, which
+tests require to stay zero. If it rises, the decision logic asked a car
+to do the impossible: fix the decision, not the cap.
 
-**Demand is a fraction of capacity**, not cars per second. `Settings.load` of
-1.0 means "at estimated capacity" on any grid size or signal timing, which is
-what makes the congestion knee findable.
+**Never discard data silently.** Arrivals that cannot enter wait outside
+and count towards delay; beyond `MAX_QUEUE` they are counted as `overflow`.
+No finished trips means a gap in the delay chart, not a zero.
 
-**Determinism.** `build_world` seeds the RNG from `Settings.seed`. The sim
-steps at a fixed 50 Hz independent of frame rate. Keep it that way — an
-A/B comparison that is not reproducible measures nothing.
+**Keep the text honest.** UI copy and explanations state what is true of
+*this* simulation. Hedge where the spread is wide, and say what the model
+cannot do (see README "Simplifications").
 
 ### Code style
 
-- Follow the surrounding file: 4-space indent, ~79 columns, type hints on
-  new public functions, `from __future__ import annotations` at the top.
-- Docstrings explain **why**, not what. The existing ones record decisions
-  and the reasoning (or measurement) behind them; match that register rather
-  than restating the signature.
-- Charts: assign categorical colours by fixed slot, never cycled; sequential
-  ramps must be monotonic in lightness; never a dual y-axis; every
-  multi-series chart carries a legend. See the header of `charts.py`.
-- `ui2.py` holds widget primitives and per-selection panels; `ui_panels.py`
-  holds the tabbed layer. Add new controls to `ui_panels.py` and reuse the
-  primitives rather than writing new ones.
+- TypeScript strict, 2-space indent, ~110 columns as in the existing files.
+- Comments and docstrings explain **why**: the decision and the evidence.
+  Several of the existing ones record a bug and the measurement that
+  found it; match that register.
+- Charts: fixed A/B colour slots, never cycled; one y-axis per chart; a
+  legend for multi-series charts; units on axes. Green on screen means a
+  signal; vehicles use the red→amber→blue speed ramp in `ui/colors.ts`.
+- No UI framework. `ui/dom.ts` and `ui/controls.ts` are the primitives.
+
+## VS Code tasks are part of the surface
+
+When you add a capability, add or update its task in `.vscode/tasks.json`
+(and `launch.json` where debugging makes sense) in the same change. A new
+scenario's key goes into the `scenario` input lists in both files. Verify
+a task by running its command. Make sure checks run long enough to reach
+the interesting part: the old smoke check ran two simulated seconds and
+passed while the app crashed the first time a car finished a trip.
 
 ## Tests
 
-`tests/test_simulation.py` checks **physical invariants and instrumentation
-honesty**, not implementation details: cars never overlap or run reds,
-nothing vanishes, an oversaturated network is congested rather than
-deadlocked, and reported statistics match what vehicles are actually doing.
+`tests/` checks physical invariants and honest instrumentation, never
+snapshots of output: no overlaps, braking within limits, no entry on red,
+conflicting movements never occupied together, no stale reservations,
+conservation of vehicles, onsets of a green wave matching the formula,
+yellow and all-red on every change, and every scenario completing trips.
+New behaviour gets an invariant. When a test fails, ask first whether the
+simulation is wrong: during the rewrite, two failures were real engine
+bugs and one was a false premise in the test itself.
 
-New behaviour should come with an invariant, not a snapshot of current
-output. When a test fails, first ask whether the simulation is wrong — two
-of the original failures here were real bugs, one was a bad measurement in
-the test itself.
+## How a car gets through a junction (read before touching `world.ts`)
 
-### The spatial index is a within-tick structure
-
-`network.seg_index` is rebuilt at the *start* of each tick. After `update()`
-returns it is stale in two ways, and both have already caused bugs:
-
-1. It lists cars that changed segment mid-tick under their **previous**
-   segment, which produced a false "cars overlapped" test failure.
-2. It lists cars that **finished their route** mid-tick. Those are gone from
-   `network.cars`, and `car.route.current` raises `IndexError` for them. The
-   renderer derived a segment via `cars[0].route.current` and crashed the app
-   the first time any vehicle completed a trip.
-
-Rules: anything reading the index between ticks must group from
-`network.cars` instead, and nothing may reach through a car to find its
-segment — index entries are `(segment, dists, cars)` and carry it directly.
-
-### Conflicts, merges and turns
-
-Three separate rules stop cars driving through each other, and they are not
-interchangeable:
-
-- **Following** (`_scan_ahead`) — same lane, via the spatial index.
-- **Merging** (`_merge_gap`) — different segments converging on one
-  successor. Priority to whoever is nearer the merge point, car id breaking
-  ties, so the ordering is total and no pair can wait on each other.
-- **Yielding** (`_conflict_gap`) — unprotected turns across traffic. Both
-  occupancy *and* gap acceptance, evaluated one segment ahead so the
-  decision is made before the stop line. A car already on the turn arc
-  cannot stop, so checking only on the arc is checking too late.
-
-If you add a movement type, work out which of the three applies to it.
+- Within `HORIZON` of the stop line a car asks `canGo`. If allowed and
+  within comfortable stopping distance (+3 m) it **commits** and is added
+  to the movement's `reserved` list until its tail clears the far side.
+- A car can hold **several** movements at once. With close junctions it
+  commits to the next before its tail clears the last; a single slot
+  overwrote the earlier hold, which never released and froze the junction.
+- A turning car yields by **gap acceptance** against cars with right of
+  way, including ones that have already committed but are still on their
+  approach. Only cars at or in the junction block outright.
+- "Room on the far side" (when drivers keep the box clear) counts every
+  car on, or committed to, the exit link at its standstill length.
+  Projecting moving leaders forward let cars in that then stopped with
+  their tails in the box.
+- Gridlock means frozen for longer than any light can stay red. Shorter
+  freezes are ordinary saturation.
 
 ## Gotchas
 
-- `runs/` and `*.csv` are gitignored experiment output; don't commit them.
-- Protected-left phasing requires 2+ lanes per direction (lane 0 becomes a
-  dedicated turn bay). With one lane it falls back to permissive and says so
-  via a toast — do not make that fallback silent. It also costs throughput at
-  ordinary demand; that is the real trade-off, not a bug.
-- There is no continuous lane-changing model. Cars pick a lane when they
-  enter each link, in `_plan_one_hop`: the movement is chosen first, then a
-  lane that serves it (least occupied of the candidates). A left-turn bay is
-  therefore a full-length dedicated lane, not a short bay.
-- Lane discipline lives in one place — the `_wire` call in `Intersection2` —
-  and `lanes_for()` derives from it. Do not restate the rules elsewhere.
-- Protected phasing requires a left-turn bay; without one it falls back to
-  permissive and the app says so (see `RunPanel.left_turn_status`).
-- Turn direction has one ground truth: **a left turn crosses the oncoming
-  stream, a right turn does not.** The arm names say where traffic comes
-  FROM, so the N arm carries southbound traffic and its left exit is east.
-  This was wrong on the east/west arms for a long time and no amount of
-  consistent naming revealed it — only the geometric test did.
-- `LaneSegment.retarget_end` is for links between junctions of differing
-  width only. Applying it broadly snaps any mismatched endpoint onto its
-  successor, which repairs the picture and hides the fault.
-- `LANE_W` in `intersection2.py` is the single source of truth for lane
-  geometry; `renderer.ROAD_HALF_W` derives from it. They were independent
-  constants once and drifted, so every lane was drawn over its neighbour.
-- Cars enter at road speed, not from rest. A spawner is where moving traffic
-  arrives from outside the model, and injecting at rest made every entry a
-  bottleneck the road did not have.
+- Screen coordinates: +x east, **+y south**. Arms are 0 E, 1 N, 2 W, 3 S.
+  An arm is named for where traffic comes *from*. A left turn crosses the
+  oncoming stream and a right turn does not: there is a test for that.
+- Lanes are single-file FIFO arrays (`edge.vehicles[0]` is the front).
+  Nothing may reorder them.
+- Fixed-time state is a pure function of the network clock and offset
+  (`fixedState`). Never store offsets by nudging a timer.
+- `runs/`, `*.csv`, `dist/` and `node_modules/` are not committed.

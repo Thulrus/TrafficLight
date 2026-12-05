@@ -1,88 +1,37 @@
 {
-    // Debug entry points. Keep these in step with the tasks in tasks.json —
-    // if a task exists for it, there should usually be a way to debug it.
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Run app",
-            "type": "debugpy",
+            "name": "App in Chrome (start the dev server task first)",
+            "type": "chrome",
             "request": "launch",
-            "python": "${workspaceFolder}/.venv/bin/python3",
-            "program": "${workspaceFolder}/main.py",
-            "cwd": "${workspaceFolder}",
+            "url": "http://localhost:5173",
+            "webRoot": "${workspaceFolder}"
+        },
+        {
+            "name": "Experiment: one scenario",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "npx",
+            "runtimeArgs": ["tsx", "scripts/experiment.ts", "--seeds", "2", "--minutes", "5", "${input:scenario}"],
             "console": "integratedTerminal"
         },
         {
-            // Headless: no window is opened, so this is safe to run anywhere
-            // and fast to step through.
-            "name": "Run app (headless)",
-            "type": "debugpy",
+            "name": "Tests (vitest)",
+            "type": "node",
             "request": "launch",
-            "python": "${workspaceFolder}/.venv/bin/python3",
-            "program": "${workspaceFolder}/main.py",
-            "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal",
-            "env": {
-                "SDL_VIDEODRIVER": "dummy",
-                "SDL_AUDIODRIVER": "dummy"
-            }
-        },
-        {
-            "name": "Experiment: compare schemes",
-            "type": "debugpy",
-            "request": "launch",
-            "python": "${workspaceFolder}/.venv/bin/python3",
-            "program": "${workspaceFolder}/experiment.py",
-            "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal",
-            "args": [
-                "--scenario", "scheme_shootout",
-                "--seeds", "2",
-                "--duration", "120"
-            ]
-        },
-        {
-            "name": "Experiment: sweep demand",
-            "type": "debugpy",
-            "request": "launch",
-            "python": "${workspaceFolder}/.venv/bin/python3",
-            "program": "${workspaceFolder}/experiment.py",
-            "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal",
-            "args": [
-                "--sweep-load", "0.3:1.5:7",
-                "--seeds", "2",
-                "--duration", "120"
-            ]
-        },
-        {
-            "name": "Tests: all",
-            "type": "debugpy",
-            "request": "launch",
-            "module": "pytest",
-            "python": "${workspaceFolder}/.venv/bin/python3",
-            "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal",
-            "args": ["tests/", "-q"]
-        },
-        {
-            "name": "Tests: current file",
-            "type": "debugpy",
-            "request": "launch",
-            "module": "pytest",
-            "python": "${workspaceFolder}/.venv/bin/python3",
-            "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal",
-            "args": ["${file}", "-q"]
-        },
-        {
-            "name": "Debug current file",
-            "type": "debugpy",
-            "request": "launch",
-            "python": "${workspaceFolder}/.venv/bin/python3",
-            "program": "${file}",
-            "cwd": "${workspaceFolder}",
+            "runtimeExecutable": "npx",
+            "runtimeArgs": ["vitest", "run"],
             "console": "integratedTerminal"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "scenario",
+            "type": "pickString",
+            "description": "Scenario",
+            "default": "green-wave",
+            "options": ["one-light", "rush-hour", "green-wave", "two-way", "too-close", "smart-grid", "gridlock", "you-vs-computer", "sandbox"]
         }
     ]
 }
