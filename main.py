@@ -161,7 +161,32 @@ class App:
 
         self.settings = self.settings.copy(left_bays=tuple(sorted(ids)))
         self.rebuild()
-        self.notify(f'{verb} left-turn bay at {inter_id} ({len(ids)} total)')
+        msg = f'{verb} left-turn bay at {inter_id} ({len(ids)} total)'
+        if self.settings.phasing != 'protected_left':
+            # A bay on its own changes lane discipline, not the signal plan.
+            # Users read "bay" as "arrow" and then watch both through
+            # movements run green with the bay standing still.
+            msg += ' — no arrow: Phasing is permissive'
+        self.notify(msg)
+
+    def phasing_status(self, requested: str) -> str:
+        """What the rebuilt grid is actually running, not what was asked.
+
+        Bays are per junction, so a global phasing request can be honoured at
+        some junctions and not others.  Reporting only grid[0][0] called a
+        working arrow elsewhere in the grid a failure.
+        """
+        inters = [i for col in self.grid for i in col]
+        prot = sum(1 for i in inters if i.phasing == 'protected_left')
+        if requested != 'protected_left':
+            return f'Phasing: {requested} (rebuilt)'
+        if not prot:
+            return ('Protected left needs a left-turn bay — '
+                    'enable "Left-turn bays" first')
+        if prot < len(inters):
+            return (f'Phasing: protected_left at {prot}/{len(inters)} '
+                    'junctions — the rest have no bay')
+        return 'Phasing: protected_left (rebuilt)'
 
     def notify(self, msg: str) -> None:
         self.toast = msg
@@ -250,14 +275,7 @@ class App:
         elif p == 'set_phasing':
             self.settings = self.settings.copy(phasing=v)
             self.rebuild()
-            actual = self.grid[0][0].phasing
-            if actual != v:
-                # Protected phasing needs a dedicated turn bay; say so rather
-                # than silently running something else.
-                self.notify('Protected left needs a left-turn bay — '
-                            'enable "Left-turn bays" first')
-            else:
-                self.notify(f'Phasing: {v} (rebuilt)')
+            self.notify(self.phasing_status(v))
         elif p in ('cols', 'rows', 'ns_lanes', 'ew_lanes'):
             self.settings = self.settings.copy(**{p: v})
         elif p == 'rebuild':

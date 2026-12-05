@@ -12,6 +12,7 @@ import os
 import sys
 
 import statistics
+from types import SimpleNamespace
 
 import pytest
 
@@ -663,3 +664,57 @@ def test_load_scales_offered_demand():
     a = Settings(load=0.5)
     b = Settings(load=1.0)
     assert b.spawn_rate == pytest.approx(2 * a.spawn_rate)
+
+
+def test_arrow_phase_never_greens_a_conflicting_through_movement():
+    """The complaint that started this: a bay with no arrow time.
+
+    Whatever else the plan does, a phase that greens a left-turn group must
+    not also green the through group it crosses — and the left group must
+    get a green phase of its own at all.
+    """
+    inter = build_world(Settings(phasing='protected_left',
+                                 left_bays=True))[1][0][0]
+    phases = inter.phase_manager.phases
+    greens = [{n for n, st in ph.items() if st == 'GREEN'} for ph in phases]
+    assert {'nsl'} in greens and {'ewl'} in greens, (
+        f'no phase serves the turn bays alone: {greens}')
+    for g in greens:
+        assert not ({'nsl', 'ew'} <= g) and not ({'ewl', 'ns'} <= g), (
+            f'arrow runs with the stream it crosses: {g}')
+
+
+def test_left_turn_status_describes_the_grid_not_the_buttons():
+    """A bay alone is not an arrow, and the panel must not imply it is.
+
+    Bays are per junction and phasing is global, so the two cycle buttons
+    together do not determine what any junction is running.  Reporting the
+    buttons told users lefts were protected when nothing had a bay, and
+    permissive when an arrow was running.
+    """
+    from ui_panels import RunPanel
+
+    # Bay, permissive phasing: the state the bug report was in.
+    st = Settings(left_bays=True, phasing='permissive')
+    panel = RunPanel(st)
+    panel.sync(build_world(st)[1])
+    assert 'no arrow' in panel.left_turn_status()
+
+    # Protected asked for, but only one junction has the bay it needs.
+    st = Settings(cols=2, rows=2, phasing='protected_left',
+                  left_bays=('i0_0',))
+    panel = RunPanel(st)
+    panel.sync(build_world(st)[1])
+    txt = panel.left_turn_status()
+    assert '1 of 4' in txt and 'no bay' in txt
+
+
+def test_phasing_toast_reports_every_junction():
+    """grid[0][0] is not the grid: a bay elsewhere still engages an arrow."""
+    import main
+
+    st = Settings(cols=2, rows=2, phasing='protected_left',
+                  left_bays=('i1_1',))
+    app = SimpleNamespace(grid=build_world(st)[1])
+    msg = main.App.phasing_status(app, 'protected_left')
+    assert '1/4' in msg and 'needs' not in msg

@@ -184,20 +184,52 @@ class RunPanel:
         self._widgets_top = [self._scenario, self._load_btn]
         self._q_h = 0
 
+        # Live treatment, refreshed from the grid by sync().
+        self._n_inter = 0
+        self._n_bays = 0
+        self._n_prot = 0
+
+    def sync(self, grid) -> None:
+        """Read the treatment actually in force off the built network.
+
+        The two cycle buttons are requests, not state: a bay can also be
+        added to a single junction from the Tune tab, and protected phasing
+        engages per junction only where a bay exists.  Describing the buttons
+        instead of the grid told users "lefts stay permissive" while an
+        arrow was running, and vice versa.
+        """
+        inters = [i for col in grid for i in col]
+        self._n_inter = len(inters)
+        self._n_bays = sum(1 for i in inters if i.left_bay)
+        self._n_prot = sum(1 for i in inters
+                           if i.phasing == 'protected_left')
+
     def left_turn_status(self) -> str:
         """Plain-language description of the left-turn treatment in force."""
-        bays = self._bays.value != 'none'
+        total, bays, prot = self._n_inter, self._n_bays, self._n_prot
+        where = ('every junction' if prot == total
+                 else f'{prot} of {total} junctions')
+
+        if prot:
+            msg = (f'Lefts get their own green arrow on a 4th phase at '
+                   f'{where}. Turners never conflict, but every movement '
+                   f'waits longer.')
+            if prot < total:
+                msg += (' The rest have no bay, so their lefts stay '
+                        'permissive.')
+            return msg
+
         if self._phasing.value == 'protected_left':
-            if not bays:
-                return ('Protected left needs a turn bay to hold at red. '
-                        'Set Left-turn bays to "all", or give one junction a '
-                        'bay in Tune. Until then lefts stay permissive.')
-            return ('Lefts get their own green arrow on a 4th phase. Turners '
-                    'never conflict, but every movement waits longer.')
+            return ('Protected left needs a turn bay to hold at red, and no '
+                    'junction has one. Set Left-turn bays to "all", or give '
+                    'one junction a bay in Tune. Until then lefts stay '
+                    'permissive.')
         if bays:
-            return ('Lefts wait in their own lane for a gap in oncoming '
-                    'traffic — no arrow, but they no longer block through '
-                    'traffic.')
+            return (f'A bay at {bays} of {total} junctions, but Phasing is '
+                    'permissive: there is no arrow. Bay lefts still wait for '
+                    'a gap in oncoming traffic — they just no longer block '
+                    'through traffic. Set Phasing to protected_left for an '
+                    'arrow.')
         return ('Lefts share the through lane and wait for a gap in oncoming '
                 'traffic, blocking everything behind them.')
 
@@ -252,7 +284,7 @@ class RunPanel:
             wd.draw(surf, font)
         _text_block(surf, font, self.left_turn_status(), x + 4, self._lt_y,
                     w - 8, _TEXT_WARN if self._phasing.value == 'protected_left'
-                    and self._bays.value == 'none' else _TEXT_DIM)
+                    and not self._n_prot else _TEXT_DIM)
         for wd in (self._lefts, self._keep, self._green):
             wd.draw(surf, font)
         self._hdr_setup.draw(surf, font)
@@ -661,6 +693,7 @@ class AppPanel:
 
         tab = self.tabs.value
         if tab == 'Run':
+            self.run.sync(grid)
             h = self.run.layout(x, y, w, f)
             self.run.draw(s, f, x, w)
             y += h
@@ -681,8 +714,9 @@ class AppPanel:
                 y += _text_block(
                     s, f,
                     'Rebuilds the network. A bay gives left-turners their own '
-                    'lane so they stop blocking through traffic, and is '
-                    'required before protected phasing will engage.',
+                    'lane so they stop blocking through traffic. A bay alone '
+                    'gets no arrow: set Phasing to protected_left in the Run '
+                    'tab for that, which a bay is the prerequisite for.',
                     x + 4, y, w - 8) + 6
                 y += self.inter_pn.layout(x, y, w)
                 self.inter_pn.draw(s, f, network)
