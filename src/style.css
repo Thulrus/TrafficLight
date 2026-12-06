@@ -523,7 +523,14 @@ input[type='range'] {
   padding: 4px 8px;
 }
 
+/*
+ * The checkbox is hidden but stays focusable, so it must be positioned
+ * inside its switch. Positioned against the page instead, a switch low in
+ * a scrolled panel stretched the page below the app, and clicking it
+ * scrolled the whole page down to the hidden checkbox.
+ */
 .switch {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -532,6 +539,11 @@ input[type='range'] {
 
 .switch input {
   position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
   opacity: 0;
 }
 
